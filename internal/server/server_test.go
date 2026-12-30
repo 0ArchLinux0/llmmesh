@@ -709,10 +709,13 @@ func TestAllowSecretExportGuard(t *testing.T) {
 
 func TestEmbeddedUIOfflineAndBadges(t *testing.T) {
 	html := string(web.IndexHTML)
-	for _, must := range []string{"1-HOP TAILSCALE", "1-HOP LAN", "Copy Direct", "Connect &amp; Join", "llmmesh doctor"} {
+	for _, must := range []string{"1-HOP TAILSCALE", "1-HOP LAN", "Copy Direct", "Connect &amp; Join", "llmmesh doctor", "fmtVersion(s.version)"} {
 		if !strings.Contains(html, must) {
 			t.Fatalf("embedded UI missing %q", must)
 		}
+	}
+	if strings.Contains(html, "`v${s.version}") {
+		t.Fatalf("embedded UI still contains double-v template `v${s.version}`")
 	}
 	for _, forbidden := range []string{"https://", "http://cdn", "googleapis.com", "unpkg.com", "jsdelivr.net"} {
 		if strings.Contains(html, forbidden) {

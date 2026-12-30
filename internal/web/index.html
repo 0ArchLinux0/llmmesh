@@ -686,6 +686,14 @@
     return `<span class="badge b-hop1">1-HOP LAN</span>`;
   }
 
+  function fmtVersion(v) {
+    const s = String(v ?? '').trim();
+    if (!s) return 'dev';
+    if (/^[vV]/.test(s)) return s;
+    if (/^\d+\./.test(s)) return 'v' + s;
+    return s;
+  }
+
   function fmtUptime(sec) {
     if (!sec || sec < 60) return `${sec || 0}s uptime`;
     const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60);
@@ -727,7 +735,7 @@
     const modeStr = s.mode_control_enabled ? 'Mode Control: ON' : 'Mode Control: OFF';
     const authStr = s.auth_enabled ? 'Bearer Auth: ON' : 'Bearer Auth: Open';
     const roStr = s.read_only ? ' · READ-ONLY FOLLOWER' : '';
-    $('hdr-sub').textContent = `v${s.version} · host:${s.hostname} · ${authStr} · ${modeStr}${roStr}`;
+    $('hdr-sub').textContent = `${fmtVersion(s.version)} · host:${s.hostname} · ${authStr} · ${modeStr}${roStr}`;
 
     const banner = $('follower-banner');
     const detail = $('follower-banner-detail');
@@ -803,7 +811,7 @@
       let extras = [];
       if (snap.latency_ms > 0) extras.push(`${snap.latency_ms}ms`);
       if (snap.detected_ctx > 0) extras.push(`${Math.round(snap.detected_ctx / 1024)}k ctx`);
-      if (snap.server_version) extras.push(`v${snap.server_version}`);
+      if (snap.server_version) extras.push(fmtVersion(snap.server_version));
       if (snap.slots_total > 0) extras.push(`slots ${snap.slots_busy || 0}/${snap.slots_total}`);
       if (snap.vram_used_mb > 0) {
         const vram = snap.vram_total_mb > 0

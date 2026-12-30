@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -65,6 +66,7 @@ type JoinOptions struct {
 	Role           string
 	Backend        string
 	APIKeyEnv      string
+	WorkerAPIKey   string
 	InstallService bool
 	System         bool
 	DryRun         bool
@@ -89,6 +91,29 @@ type DoctorOptions struct {
 	Token     string
 	ConfigDir string
 	OMPDir    string
+}
+
+func formatVersion(v string) string {
+	s := strings.TrimSpace(v)
+	if s == "" {
+		return "dev"
+	}
+	if strings.HasPrefix(s, "v") || strings.HasPrefix(s, "V") {
+		return s
+	}
+	if s[0] >= '0' && s[0] <= '9' && strings.ContainsRune(s, '.') {
+		return "v" + s
+	}
+	return s
+}
+
+func primaryHostIsPrivateLAN(primaryURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(primaryURL))
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(u.Hostname())
+	return ip != nil && IsPrivateLANIP(ip)
 }
 
 func defaultHost(override string) string {
@@ -459,7 +484,7 @@ func runJoinFollower(inv InvitePayload, stResp server.StatusResponse, pulledStat
 		}
 	}
 
-	fmt.Fprintf(stdout, "joined primary %s (v%s, host=%s) as follower\n", inv.Primary, stResp.Version, stResp.Hostname)
+	fmt.Fprintf(stdout, "joined primary %s (%s, host=%s) as follower\n", inv.Primary, formatVersion(stResp.Version), stResp.Hostname)
 	fmt.Fprintf(stdout, "  Follower URL: %s\n", followerURL)
 	fmt.Fprintf(stdout, "  Listen:       %s\n", listenAddr)
 	fmt.Fprintf(stdout, "  Servers:      %s\n", serversVal)
@@ -501,6 +526,18 @@ func runJoinWorker(ctx context.Context, inv InvitePayload, stResp server.StatusR
 	loopbackReachable := CheckTCPReachable("127.0.0.1", workerPort, 500*time.Millisecond)
 	disableLoopback := !loopbackReachable
 
+	tsIP := ""
+	if len(netInfo.TailscaleIPs) > 0 {
+		tsIP = netInfo.TailscaleIPs[0]
+	}
+	lanIP := ""
+	if len(netInfo.LANIPs) > 0 && netInfo.LANIPs[0] != tsIP {
+		lanIP = netInfo.LANIPs[0]
+	}
+
+	tsReachable := tsIP != "" && CheckTCPReachable(tsIP, workerPort, 500*time.Millisecond)
+	lanReachable := lanIP != "" && CheckTCPReachable(lanIP, workerPort, 500*time.Millisecond)
+
 	addr := ""
 	tsAddr := ""
 	if discovered != nil {
@@ -517,17 +554,23 @@ func runJoinWorker(ctx context.Context, inv InvitePayload, stResp server.StatusR
 			return err
 		}
 	} else {
-		if addr == "" || (addr == "127.0.0.1" && (len(netInfo.LANIPs) > 0 || len(netInfo.TailscaleIPs) > 0)) {
-			if len(netInfo.LANIPs) > 0 {
-				addr = netInfo.LANIPs[0]
-			} else if len(netInfo.TailscaleIPs) > 0 {
-				addr = netInfo.TailscaleIPs[0]
-			} else if addr == "" {
-				addr = "127.0.0.1"
+		switch {
+		case tsReachable:
+			tsAddr = tsIP
+			if primaryHostIsPrivateLAN(inv.Primary) && lanReachable {
+				addr = lanIP
+			} else {
+				addr = tsIP
 			}
+		case lanReachable:
+			addr = lanIP
+		case loopbackReachable:
+			addr = "127.0.0.1"
+		case addr == "":
+			addr = bestDetectedIP(netInfo)
 		}
-		if tsAddr == "" && len(netInfo.TailscaleIPs) > 0 {
-			tsAddr = netInfo.TailscaleIPs[0]
+		if tsAddr == "" && tsIP != "" {
+			tsAddr = tsIP
 		}
 	}
 
@@ -547,7 +590,11 @@ func runJoinWorker(ctx context.Context, inv InvitePayload, stResp server.StatusR
 
 	authMode := "none"
 	apiKeyEnv := strings.TrimSpace(opts.APIKeyEnv)
-	if apiKeyEnv != "" {
+	workerAPIKey := strings.TrimSpace(opts.WorkerAPIKey)
+	if workerAPIKey == "" {
+		workerAPIKey = strings.TrimSpace(os.Getenv("LLMMESH_WORKER_API_KEY"))
+	}
+	if apiKeyEnv != "" || workerAPIKey != "" {
 		authMode = "bearer"
 	}
 
@@ -570,6 +617,7 @@ func runJoinWorker(ctx context.Context, inv InvitePayload, stResp server.StatusR
 		DisableLoopback:  disableLoopback,
 		Backend:          backend,
 		AuthMode:         authMode,
+		APIKey:           workerAPIKey,
 		APIKeyEnv:        apiKeyEnv,
 		Capabilities: model.ModelCapabilities{
 			ContextWindow: detectedCtx,
@@ -599,7 +647,11 @@ func runJoinWorker(ctx context.Context, inv InvitePayload, stResp server.StatusR
 	}
 
 	if opts.DryRun {
-		payload := map[string]any{"node": node}
+		redacted := model.RedactNodeSecrets(node)
+		payload := map[string]any{"node": redacted}
+		if node.APIKey != "" {
+			payload["api_key"] = MaskToken(node.APIKey)
+		}
 		if role != nil {
 			payload["role"] = role
 		}
@@ -627,12 +679,22 @@ func runJoinWorker(ctx context.Context, inv InvitePayload, stResp server.StatusR
 		}
 	}
 
-	fmt.Fprintf(stdout, "registered worker %q on primary %s (v%s)\n", savedNode.ID, inv.Primary, stResp.Version)
+	fmt.Fprintf(stdout, "registered worker %q on primary %s (%s)\n", savedNode.ID, inv.Primary, formatVersion(stResp.Version))
 	fmt.Fprintf(stdout, "  Address:          %s:%d\n", savedNode.Address, savedNode.Port)
 	if savedNode.TailscaleAddress != "" {
 		fmt.Fprintf(stdout, "  Tailscale:        %s\n", savedNode.TailscaleAddress)
 	}
 	fmt.Fprintf(stdout, "  disable_loopback: %v\n", savedNode.DisableLoopback)
+	if node.AuthMode == "bearer" {
+		switch {
+		case node.APIKeyEnv != "" && node.APIKey != "":
+			fmt.Fprintf(stdout, "  Auth:             bearer (api_key_env=%s + inline key stored in 0600 state.json)\n", node.APIKeyEnv)
+		case node.APIKeyEnv != "":
+			fmt.Fprintf(stdout, "  Auth:             bearer (api_key_env=%s)\n", node.APIKeyEnv)
+		default:
+			fmt.Fprintln(stdout, "  Auth:             bearer (inline key stored in 0600 state.json)")
+		}
+	}
 	if role != nil {
 		fmt.Fprintf(stdout, "  Role:             %s\n", role.ID)
 	}
@@ -992,8 +1054,8 @@ func RunDoctor(ctx context.Context, opts DoctorOptions, stdout io.Writer) error 
 		if st.ReadOnly {
 			roleTag = "read-only follower"
 		}
-		detail := fmt.Sprintf("v%s host=%s (%s) nodes=%d/%d auth=%v",
-			st.Version, st.Hostname, roleTag, st.NodesOnline, st.NodesTotal, st.AuthEnabled)
+		detail := fmt.Sprintf("%s host=%s (%s) nodes=%d/%d auth=%v",
+			formatVersion(st.Version), st.Hostname, roleTag, st.NodesOnline, st.NodesTotal, st.AuthEnabled)
 		if st.FollowLastSync != nil {
 			detail += fmt.Sprintf(" last_sync=%s", st.FollowLastSync.UTC().Format(time.RFC3339))
 		}

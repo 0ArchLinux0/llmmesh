@@ -262,8 +262,13 @@ func (e *JSONSDKExporter) Sync(in Input, targetPath string, dryRun bool) (SyncRe
 }
 
 func resolveWorkerSecret(include bool, node model.Node) string {
-	if !include || node.AuthMode != "bearer" || strings.TrimSpace(node.APIKeyEnv) == "" {
+	if !include || node.AuthMode != "bearer" {
 		return ""
 	}
-	return strings.TrimSpace(os.Getenv(node.APIKeyEnv))
+	if strings.TrimSpace(node.APIKeyEnv) != "" {
+		if v := strings.TrimSpace(os.Getenv(node.APIKeyEnv)); v != "" {
+			return v
+		}
+	}
+	return strings.TrimSpace(node.APIKey)
 }

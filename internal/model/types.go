@@ -80,6 +80,7 @@ type Node struct {
 	LoopbackHost     string            `json:"loopback_host,omitempty" yaml:"loopback_host,omitempty"`
 	Backend          BackendType       `json:"backend,omitempty" yaml:"backend,omitempty"`
 	AuthMode         string            `json:"auth_mode,omitempty" yaml:"auth_mode,omitempty"`
+	APIKey           string            `json:"api_key,omitempty" yaml:"api_key,omitempty"`
 	APIKeyEnv        string            `json:"api_key_env,omitempty" yaml:"api_key_env,omitempty"`
 	Hardware         string            `json:"hardware,omitempty" yaml:"hardware,omitempty"`
 	Tags             []string          `json:"tags,omitempty" yaml:"tags,omitempty"`
@@ -233,12 +234,23 @@ func NormalizeAndValidateNode(n *Node) error {
 		return fmt.Errorf("node %q: unsupported backend %q", n.ID, n.Backend)
 	}
 
+	n.APIKey = strings.TrimSpace(n.APIKey)
+	if strings.ContainsAny(n.APIKey, "\r\n") {
+		return fmt.Errorf("node %q: api_key must not contain newlines", n.ID)
+	}
 	n.AuthMode = strings.ToLower(strings.TrimSpace(n.AuthMode))
 	if n.AuthMode == "" {
-		n.AuthMode = "none"
+		if n.APIKey != "" {
+			n.AuthMode = "bearer"
+		} else {
+			n.AuthMode = "none"
+		}
 	}
 	if n.AuthMode != "none" && n.AuthMode != "bearer" {
 		return fmt.Errorf("node %q: auth_mode must be none or bearer, got %q", n.ID, n.AuthMode)
+	}
+	if n.AuthMode == "none" {
+		n.APIKey = ""
 	}
 	n.APIKeyEnv = strings.TrimSpace(n.APIKeyEnv)
 	if n.AuthMode == "bearer" && n.APIKeyEnv != "" && !envVarPattern.MatchString(n.APIKeyEnv) {
@@ -428,6 +440,13 @@ func CloneNode(n Node) Node {
 		}
 		out.ModeControl = &mc
 	}
+	return out
+}
+
+// RedactNodeSecrets returns a deep copy of n with inline api_key removed.
+func RedactNodeSecrets(n Node) Node {
+	out := CloneNode(n)
+	out.APIKey = ""
 	return out
 }
 

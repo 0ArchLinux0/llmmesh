@@ -502,3 +502,180 @@ func TestConnectOMPAndDoctor(t *testing.T) {
 		t.Fatalf("expected RunDoctor to fail on 0644 credentials.env:\n%s", stdout.String())
 	}
 }
+
+func TestFormatVersion(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"v0.2.0", "v0.2.0"},
+		{"V0.2.0", "V0.2.0"},
+		{"0.2.0", "v0.2.0"},
+		{"d2eb72c", "d2eb72c"},
+		{"", "dev"},
+	}
+	for _, tc := range cases {
+		if got := formatVersion(tc.in); got != tc.want {
+			t.Fatalf("formatVersion(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestJoinWorkerBearerAuth(t *testing.T) {
+	const (
+		ctrlToken = "ctrl-bearer-join-token-abcdef0123456789abcdef012"
+		envKey    = "sk-env-worker-secret-401"
+		inlineKey = "sk-inline-worker-secret-401"
+	)
+	t.Setenv("TEST_JOIN_WORKER_KEY", envKey)
+
+	makeAuthWorker := func(expectedToken string, ctxLen int, modelID string) (*httptest.Server, int) {
+		t.Helper()
+		ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("Authorization") != "Bearer "+expectedToken {
+				http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+				return
+			}
+			switch r.URL.Path {
+			case "/v1/models":
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"object": "list",
+					"data":   []map[string]any{{"id": modelID, "owned_by": "omlx", "max_model_len": ctxLen}},
+				})
+			case "/health":
+				_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "engine": "omlx"})
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		_, portStr, _ := net.SplitHostPort(ts.Listener.Addr().String())
+		port, _ := strconv.Atoi(portStr)
+		return ts, port
+	}
+
+	envWorker, envPort := makeAuthWorker(envKey, 65536, "env-auth-model")
+	defer envWorker.Close()
+
+	inlineWorker, inlinePort := makeAuthWorker(inlineKey, 131072, "inline-auth-model")
+	defer inlineWorker.Close()
+
+	pStore, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	pSrv := server.New(pStore, prober.New(prober.Options{LocalHostname: "primary-auth", Timeout: 1500 * time.Millisecond}), nil, server.Config{
+		Version:           "v0.2.0",
+		Hostname:          "primary-auth",
+		APIToken:          ctrlToken,
+		AllowSecretExport: true,
+	})
+	pTS := httptest.NewServer(pSrv.Handler())
+	defer pTS.Close()
+
+	inv, _ := EncodeInvite(pTS.URL, ctrlToken)
+
+	// (a) --api-key-env on HTTP 401 loopback worker keeps disable_loopback=false and probes ONLINE.
+	var out bytes.Buffer
+	if err := RunJoin(context.Background(), JoinOptions{
+		InviteArg:  inv,
+		Mode:       "worker",
+		Bind:       "loopback",
+		WorkerPort: envPort,
+		NodeID:     "env-worker",
+		Backend:    "omlx",
+		APIKeyEnv:  "TEST_JOIN_WORKER_KEY",
+		Hostname:   "worker-env-host",
+	}, &out, &out); err != nil {
+		t.Fatalf("RunJoin env worker failed: %v\n%s", err, out.String())
+	}
+	if strings.Contains(out.String(), "vv0.2.0") {
+		t.Fatalf("unexpected double-v version in output:\n%s", out.String())
+	}
+	nEnv, err := pStore.GetNode("env-worker")
+	if err != nil {
+		t.Fatalf("GetNode env-worker: %v", err)
+	}
+	if nEnv.AuthMode != "bearer" || nEnv.APIKeyEnv != "TEST_JOIN_WORKER_KEY" || nEnv.APIKey != "" || nEnv.DisableLoopback {
+		t.Fatalf("unexpected env-worker node: %+v", nEnv)
+	}
+	if !strings.Contains(out.String(), "detected_ctx:     65536") || !strings.Contains(out.String(), "Status:           ONLINE") {
+		t.Fatalf("expected ONLINE with detected_ctx=65536, got:\n%s", out.String())
+	}
+
+	// (b) LLMMESH_WORKER_API_KEY inline secret (no env var on Primary) works and never leaks in logs/dry-run/public API.
+	t.Setenv("LLMMESH_WORKER_API_KEY", inlineKey)
+
+	out.Reset()
+	if err := RunJoin(context.Background(), JoinOptions{
+		InviteArg:  inv,
+		Mode:       "worker",
+		Bind:       "loopback",
+		WorkerPort: inlinePort,
+		NodeID:     "inline-worker",
+		Role:       "inline-role",
+		Backend:    "omlx",
+		DryRun:     true,
+		Hostname:   "worker-inline-host",
+	}, &out, &out); err != nil {
+		t.Fatalf("RunJoin inline worker dry-run failed: %v", err)
+	}
+	if strings.Contains(out.String(), inlineKey) {
+		t.Fatalf("dry-run output leaked inline worker API key:\n%s", out.String())
+	}
+
+	out.Reset()
+	if err := RunJoin(context.Background(), JoinOptions{
+		InviteArg:  inv,
+		Mode:       "worker",
+		Bind:       "loopback",
+		WorkerPort: inlinePort,
+		NodeID:     "inline-worker",
+		Role:       "inline-role",
+		Backend:    "omlx",
+		Hostname:   "worker-inline-host",
+	}, &out, &out); err != nil {
+		t.Fatalf("RunJoin inline worker failed: %v\n%s", err, out.String())
+	}
+	if strings.Contains(out.String(), inlineKey) {
+		t.Fatalf("live join output leaked inline worker API key:\n%s", out.String())
+	}
+	if !strings.Contains(out.String(), "detected_ctx:     131072") || !strings.Contains(out.String(), "Status:           ONLINE") {
+		t.Fatalf("expected ONLINE with detected_ctx=131072, got:\n%s", out.String())
+	}
+	nInline, err := pStore.GetNode("inline-worker")
+	if err != nil {
+		t.Fatalf("GetNode inline-worker: %v", err)
+	}
+	if nInline.AuthMode != "bearer" || nInline.APIKey != inlineKey || nInline.DisableLoopback {
+		t.Fatalf("unexpected inline-worker stored node: auth=%s disable_loopback=%v hasKey=%v",
+			nInline.AuthMode, nInline.DisableLoopback, nInline.APIKey == inlineKey)
+	}
+
+	// Verify /api/v1/nodes and default /api/v1/export/json redact inline api_key.
+	for _, path := range []string{"/api/v1/nodes", "/api/v1/export/json"} {
+		resp, err := http.Get(pTS.URL + path)
+		if err != nil || resp.StatusCode != http.StatusOK {
+			t.Fatalf("GET %s failed: %v", path, err)
+		}
+		var b bytes.Buffer
+		_, _ = b.ReadFrom(resp.Body)
+		_ = resp.Body.Close()
+		if strings.Contains(b.String(), inlineKey) {
+			t.Fatalf("GET %s leaked inline api_key", path)
+		}
+	}
+
+	// Verify authenticated /api/v1/export/json?include_secrets=1 resolves inline api_key.
+	req, _ := http.NewRequest(http.MethodGet, pTS.URL+"/api/v1/export/json?include_secrets=1", nil)
+	req.Header.Set("Authorization", "Bearer "+ctrlToken)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET include_secrets=1 failed: %v", err)
+	}
+	var b bytes.Buffer
+	_, _ = b.ReadFrom(resp.Body)
+	_ = resp.Body.Close()
+	if !strings.Contains(b.String(), inlineKey) {
+		t.Fatalf("expected authenticated include_secrets=1 export to contain inline api_key")
+	}
+}

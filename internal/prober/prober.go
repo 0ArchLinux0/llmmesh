@@ -737,10 +737,15 @@ func fallbackBackend(configured model.BackendType) model.BackendType {
 }
 
 func resolveBearer(node model.Node) string {
-	if node.AuthMode != "bearer" || node.APIKeyEnv == "" {
+	if node.AuthMode != "bearer" {
 		return ""
 	}
-	return strings.TrimSpace(os.Getenv(node.APIKeyEnv))
+	if node.APIKeyEnv != "" {
+		if v := strings.TrimSpace(os.Getenv(node.APIKeyEnv)); v != "" {
+			return v
+		}
+	}
+	return strings.TrimSpace(node.APIKey)
 }
 
 func normalizeHostname(h string) string {

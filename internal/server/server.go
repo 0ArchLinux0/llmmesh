@@ -605,7 +605,7 @@ func (s *Server) handleListNodes(w http.ResponseWriter, r *http.Request) {
 	views := make([]NodeView, 0, len(nodes))
 	for _, n := range nodes {
 		v := NodeView{
-			Node:       n,
+			Node:       model.RedactNodeSecrets(n),
 			Endpoint:   exporter.ResolveNodeEndpoint(n, opts),
 			ActiveMode: s.modes.ActiveMode(n.ID),
 		}
@@ -627,7 +627,7 @@ func (s *Server) handleGetNode(w http.ResponseWriter, r *http.Request) {
 	}
 	opts := s.resolveOptsFromRequest(r)
 	v := NodeView{
-		Node:       n,
+		Node:       model.RedactNodeSecrets(n),
 		Endpoint:   exporter.ResolveNodeEndpoint(n, opts),
 		ActiveMode: s.modes.ActiveMode(n.ID),
 	}
@@ -648,7 +648,7 @@ func (s *Server) handleCreateNode(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, created)
+	writeJSON(w, http.StatusCreated, model.RedactNodeSecrets(created))
 }
 
 func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
@@ -663,12 +663,18 @@ func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	n.ID = id
+	// Preserve an existing inline api_key when non-secret fields are updated via redacted API responses.
+	if prev, err := s.store.GetNode(id); err == nil {
+		if prev.APIKey != "" && n.AuthMode == "bearer" && strings.TrimSpace(n.APIKey) == "" && strings.TrimSpace(n.APIKeyEnv) == prev.APIKeyEnv {
+			n.APIKey = prev.APIKey
+		}
+	}
 	updated, err := s.store.UpdateNode(n)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, updated)
+	writeJSON(w, http.StatusOK, model.RedactNodeSecrets(updated))
 }
 
 func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
@@ -761,6 +767,7 @@ func (s *Server) handleListRoles(w http.ResponseWriter, r *http.Request) {
 	out := make([]exporter.ResolvedRole, 0, len(roles))
 	for _, role := range roles {
 		if rr, ok := resolvedByID[role.ID]; ok {
+			rr.Node = model.RedactNodeSecrets(rr.Node)
 			out = append(out, rr)
 			continue
 		}
@@ -775,7 +782,7 @@ func (s *Server) handleListRoles(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, exporter.ResolvedRole{
 			Role:         role,
-			Node:         node,
+			Node:         model.RedactNodeSecrets(node),
 			ProviderName: providerName,
 			Endpoint:     exporter.ResolveNodeEndpoint(node, opts),
 			PrimaryModel: role.ModelID,

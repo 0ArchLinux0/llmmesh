@@ -173,6 +173,7 @@ func runJoin(args []string) error {
 	role := fs.String("role", "", "Optional role ID to bind to the registered worker")
 	backend := fs.String("backend", "auto", "Worker backend hint: auto|llamacpp|omlx|vllm|ollama|openai")
 	apiKeyEnv := fs.String("api-key-env", "", "Worker API key env var name (sets auth_mode=bearer)")
+	workerAPIKey := fs.String("worker-api-key", os.Getenv("LLMMESH_WORKER_API_KEY"), "Inline worker Bearer API key stored in Primary's 0600 state.json (env: LLMMESH_WORKER_API_KEY)")
 	inviteFile := fs.String("invite-file", "", "Read invite token from file instead of CLI argument")
 	primary := fs.String("primary", "", "Explicit Primary URL (alternative to invite token)")
 	token := fs.String("token", "", "Explicit Bearer API token when using --primary")
@@ -204,6 +205,7 @@ func runJoin(args []string) error {
 		Role:           *role,
 		Backend:        *backend,
 		APIKeyEnv:      *apiKeyEnv,
+		WorkerAPIKey:   *workerAPIKey,
 		InstallService: *installService,
 		System:         *systemService,
 		DryRun:         *dryRun,
