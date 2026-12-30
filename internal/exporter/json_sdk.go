@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"llmmesh/internal/model"
+	"github.com/0ArchLinux0/llmmesh/internal/model"
 )
 
 const JSONSDKSchemaVersion = "llmmesh.sdk.v1"

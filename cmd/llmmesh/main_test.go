@@ -9,10 +9,10 @@ import (
 	"strings"
 	"testing"
 
-	"llmmesh/internal/model"
-	"llmmesh/internal/prober"
-	"llmmesh/internal/server"
-	"llmmesh/internal/store"
+	"github.com/0ArchLinux0/llmmesh/internal/model"
+	"github.com/0ArchLinux0/llmmesh/internal/prober"
+	"github.com/0ArchLinux0/llmmesh/internal/server"
+	"github.com/0ArchLinux0/llmmesh/internal/store"
 )
 
 func TestCLIMultiServerFailover(t *testing.T) {

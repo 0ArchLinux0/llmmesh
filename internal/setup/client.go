@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"llmmesh/internal/model"
-	"llmmesh/internal/server"
+	"github.com/0ArchLinux0/llmmesh/internal/model"
+	"github.com/0ArchLinux0/llmmesh/internal/server"
 )
 
 const (

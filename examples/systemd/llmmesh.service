@@ -1,6 +1,6 @@
 [Unit]
 Description=llmmesh Zero-Proxy LLM Cluster Control Plane
-Documentation=https://github.com/your-org/llmmesh
+Documentation=https://github.com/0ArchLinux0/llmmesh
 After=network-online.target
 Wants=network-online.target
 

@@ -1,0 +1,61 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+
+      - name: Enforce single external dependency constraint
+        run: |
+          deps=$(awk '/^require / {print $2} /^\t/ {print $1}' go.mod | grep -v '^(' | sort -u)
+          echo "Direct/indirect go.mod dependencies:"
+          echo "$deps"
+          if [ "$deps" != "gopkg.in/yaml.v3" ]; then
+            echo "ERROR: go.mod must only require gopkg.in/yaml.v3"
+            exit 1
+          fi
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test with race detector
+        run: go test -race -count=1 ./...
+
+      - name: Cross-compile static binaries (CGO_ENABLED=0)
+        env:
+          VERSION: ${{ github.ref_name }}
+        run: |
+          mkdir -p dist
+          COMMIT=$(git rev-parse --short HEAD)
+          DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          LDFLAGS="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${DATE}"
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "${LDFLAGS}" -o dist/llmmesh-darwin-arm64 ./cmd/llmmesh
+          CGO_ENABLED=0 GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags "${LDFLAGS}" -o dist/llmmesh-darwin-amd64 ./cmd/llmmesh
+          CGO_ENABLED=0 GOOS=linux  GOARCH=amd64 go build -trimpath -ldflags "${LDFLAGS}" -o dist/llmmesh-linux-amd64  ./cmd/llmmesh
+          CGO_ENABLED=0 GOOS=linux  GOARCH=arm64 go build -trimpath -ldflags "${LDFLAGS}" -o dist/llmmesh-linux-arm64  ./cmd/llmmesh
+          (cd dist && sha256sum llmmesh-* > SHA256SUMS)
+          ls -lh dist/
+          cat dist/SHA256SUMS
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true

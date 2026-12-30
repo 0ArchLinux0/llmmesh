@@ -1,4 +1,4 @@
-module llmmesh
+module github.com/0ArchLinux0/llmmesh
 
 go 1.22
 

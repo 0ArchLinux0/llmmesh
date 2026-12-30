@@ -14,10 +14,10 @@ import (
 	"testing"
 	"time"
 
-	ompextension "llmmesh/integrations/omp-extension"
-	"llmmesh/internal/prober"
-	"llmmesh/internal/server"
-	"llmmesh/internal/store"
+	ompextension "github.com/0ArchLinux0/llmmesh/integrations/omp-extension"
+	"github.com/0ArchLinux0/llmmesh/internal/prober"
+	"github.com/0ArchLinux0/llmmesh/internal/server"
+	"github.com/0ArchLinux0/llmmesh/internal/store"
 )
 
 func TestInviteEncodeDecodeAndPrecedence(t *testing.T) {

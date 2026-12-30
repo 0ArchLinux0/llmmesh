@@ -15,11 +15,11 @@ import (
 	"strings"
 	"time"
 
-	ompextension "llmmesh/integrations/omp-extension"
-	"llmmesh/internal/exporter"
-	"llmmesh/internal/model"
-	"llmmesh/internal/server"
-	"llmmesh/internal/store"
+	ompextension "github.com/0ArchLinux0/llmmesh/integrations/omp-extension"
+	"github.com/0ArchLinux0/llmmesh/internal/exporter"
+	"github.com/0ArchLinux0/llmmesh/internal/model"
+	"github.com/0ArchLinux0/llmmesh/internal/server"
+	"github.com/0ArchLinux0/llmmesh/internal/store"
 )
 
 // InitOptions configures `llmmesh init`.

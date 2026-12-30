@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"llmmesh/internal/exporter"
+	"github.com/0ArchLinux0/llmmesh/internal/exporter"
 )
 
 // ServiceRole identifies whether the rendered OS service runs a Primary or Follower server.

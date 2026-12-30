@@ -16,12 +16,12 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"llmmesh/internal/actions"
-	"llmmesh/internal/exporter"
-	"llmmesh/internal/model"
-	"llmmesh/internal/prober"
-	"llmmesh/internal/store"
-	"llmmesh/internal/web"
+	"github.com/0ArchLinux0/llmmesh/internal/actions"
+	"github.com/0ArchLinux0/llmmesh/internal/exporter"
+	"github.com/0ArchLinux0/llmmesh/internal/model"
+	"github.com/0ArchLinux0/llmmesh/internal/prober"
+	"github.com/0ArchLinux0/llmmesh/internal/store"
+	"github.com/0ArchLinux0/llmmesh/internal/web"
 )
 
 const (

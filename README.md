@@ -66,10 +66,29 @@ llmmesh doctor
 
 ## Manual Build & Setup
 
+### Install
+
+**Option A — `go install` (Go 1.22+):**
+
+```bash
+go install github.com/0ArchLinux0/llmmesh/cmd/llmmesh@v0.2.0
+```
+
+**Option B — Prebuilt static binaries (`CGO_ENABLED=0`):**
+
+Download the binary for your platform from [GitHub Releases](https://github.com/0ArchLinux0/llmmesh/releases) (`llmmesh-darwin-arm64`, `llmmesh-darwin-amd64`, `llmmesh-linux-amd64`, `llmmesh-linux-arm64`) and verify against `SHA256SUMS`:
+
+```bash
+curl -fsSLO https://github.com/0ArchLinux0/llmmesh/releases/download/v0.2.0/llmmesh-linux-amd64
+curl -fsSLO https://github.com/0ArchLinux0/llmmesh/releases/download/v0.2.0/SHA256SUMS
+grep 'llmmesh-linux-amd64' SHA256SUMS | sha256sum -c -
+chmod +x llmmesh-linux-amd64 && sudo mv llmmesh-linux-amd64 /usr/local/bin/llmmesh
+```
+
 ### 1. Build from source
 
 ```bash
-git clone https://github.com/your-org/llmmesh.git
+git clone https://github.com/0ArchLinux0/llmmesh.git
 cd llmmesh
 make build
 ./bin/llmmesh version
@@ -81,6 +100,7 @@ Or cross-compile static binaries for all cluster machines:
 make build-all
 # Outputs:
 #   dist/llmmesh-darwin-arm64
+#   dist/llmmesh-darwin-amd64
 #   dist/llmmesh-linux-amd64
 #   dist/llmmesh-linux-arm64
 ```

@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"llmmesh/internal/model"
-	"llmmesh/internal/prober"
+	"github.com/0ArchLinux0/llmmesh/internal/model"
+	"github.com/0ArchLinux0/llmmesh/internal/prober"
 )
 
 // DefaultScanPorts lists common local LLM inference server ports.

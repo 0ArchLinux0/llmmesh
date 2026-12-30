@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"llmmesh/internal/model"
+	"github.com/0ArchLinux0/llmmesh/internal/model"
 )
 
 // ResolveOptions controls host-aware endpoint resolution.

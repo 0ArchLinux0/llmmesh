@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"llmmesh/internal/model"
+	"github.com/0ArchLinux0/llmmesh/internal/model"
 )
 
 func boolPtr(v bool) *bool { return &v }
