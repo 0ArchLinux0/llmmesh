@@ -1,0 +1,244 @@
+# llmmesh
+
+An ultra-lightweight, **zero-proxy Control Plane** for local multi-node LLM clusters written in **Go 1.22+**.
+
+`llmmesh` discovers running inference backends (**llama.cpp**, **vLLM**, **oMLX**, **Ollama**, and OpenAI-compatible servers), tracks live health strictly in RAM, and exports host-aware client configs (**Oh My Pi `models.yml`** and **JSON SDK manifests**) so every client talks **directly** to the right worker node — over `127.0.0.1` (**0-hop loopback**) when running on the same host, or **1-hop LAN / Tailscale** when remote.
+
+---
+
+## Architecture: Zero-Proxy Data Plane
+
+`llmmesh` **never proxies inference traffic**. It stays strictly off the hot token-streaming path.
+
+```text
+                       ┌───────────────────────────────────────────────┐
+                       │         llmmesh Control Plane (Go)            │
+                       │  • Static Topology: state.json (atomic)       │
+                       │  • Live Probes:     RAM-only ProbeSnapshots   │
+                       │  • REST API + Embedded Air-Gapped Dark UI     │
+                       └───────────┬───────────────────────┬───────────┘
+                     background    │                       │  sync (pull config)
+                     health probes │                       │  ~/.omp/agent/models.yml
+                     (RAM only)    │                       │  or llmmesh.json
+                                   ▼                       ▼
+  ┌────────────────────────────────────────────────────────────────────────────┐
+  │                       ZERO-PROXY DATA PLANE (Direct)                       │
+  │                                                                            │
+  │  Client on mac-studio-01  ── 0-hop ──▶ http://127.0.0.1:8080/v1  (oMLX)    │
+  │  Client on mac-studio-01  ── 1-hop ──▶ http://192.0.2.20:8000/v1 (vLLM)    │
+  │  Client on gpu-worker-01  ── 0-hop ──▶ http://127.0.0.1:8000/v1  (vLLM)    │
+  │  Client on laptop-01      ── 1-hop ──▶ http://100.64.0.30:8081/v1 (llama)  │
+  └────────────────────────────────────────────────────────────────────────────┘
+```
+
+### Design Principles
+
+- **Zero-Proxy Inference:** Zero added latency, zero memory buffering of streaming SSE tokens, zero single point of failure for active inference sessions.
+- **Single Static Binary (`CGO_ENABLED=0`):** Cross-compiles cleanly for `darwin/arm64`, `linux/amd64`, and `linux/arm64` with **one** external dependency (`gopkg.in/yaml.v3`). Everything else uses the Go 1.22+ standard library.
+- **100% Offline Embedded UI:** Single `//go:embed` dark-mode HTML dashboard with inline CSS and vanilla JS — zero CDN links, zero npm/Node build steps, works on air-gapped LANs.
+- **Clean Storage Split (No SQLite):**
+  - Static topology (`nodes`, `roles`) stored in `$LLMMESH_DATA_DIR/state.json` (default: `$XDG_DATA_HOME/llmmesh/state.json` or `~/.local/share/llmmesh/state.json`, strictly outside your git repo), protected by `sync.RWMutex` and written atomically (`CreateTemp` → `Write` → `Sync` → `Close` → `Rename`).
+  - Live `ProbeSnapshot` telemetry stays **strictly in RAM** and is never written to disk (zero SSD wear, clean git/backup diffs).
+
+---
+
+## Quickstart
+
+### 1. Build from source
+
+```bash
+git clone https://github.com/your-org/llmmesh.git
+cd llmmesh
+make build
+./bin/llmmesh version
+```
+
+Or cross-compile static binaries for all cluster machines:
+
+```bash
+make build-all
+# Outputs:
+#   dist/llmmesh-darwin-arm64
+#   dist/llmmesh-linux-amd64
+#   dist/llmmesh-linux-arm64
+```
+
+### 2. Import a cluster seed
+
+Copy and customize [`examples/seed.example.yaml`](examples/seed.example.yaml) with your cluster nodes and roles, then import it into `state.json`:
+
+```bash
+./bin/llmmesh import-seed --file examples/seed.example.yaml
+```
+
+### 3. Probe your cluster
+
+```bash
+./bin/llmmesh probe
+```
+
+`llmmesh` concurrently probes all enabled nodes and auto-detects:
+- **llama.cpp** (`/v1/models`, `/props`, `/slots`, `/health` — extracts context window & busy slots)
+- **vLLM** (`/v1/models`, `/version`, `/health` — extracts `max_model_len` & version)
+- **oMLX** (`/v1/models`, `/v1/status`, `/health` — extracts Apple Silicon memory usage & version)
+- **Ollama** (`/api/version`, `/api/tags`, `/api/ps` — highlights loaded VRAM models first)
+- **Generic OpenAI-compatible** fallback
+
+### 4. Start the Control Plane server & dashboard
+
+```bash
+export LLMMESH_API_TOKEN="$(openssl rand -hex 32)"
+./bin/llmmesh serve --listen 0.0.0.0:8480
+```
+
+Open `http://<control-plane-ip>:8480/` in any browser on your LAN — works completely offline.
+
+### 5. Sync host-aware client configs on every machine
+
+#### Oh My Pi (`~/.omp/agent/models.yml`)
+
+```bash
+# Run on any machine in the cluster (automatically resolves 0-hop loopback for local nodes)
+./bin/llmmesh sync --target omp --server http://192.0.2.10:8480
+```
+
+The OMP exporter uses `gopkg.in/yaml.v3` AST nodes to merge **non-destructively**:
+- Preserves all existing comments, custom top-level keys, and unmanaged providers verbatim.
+- Marks managed providers with `# managed-by: llmmesh`.
+- Updates managed entries in-place and prunes removed `llmmesh` roles cleanly.
+- Writes `~/.omp/agent/models.yml` atomically.
+
+Preview without writing using `--dry-run`:
+
+```bash
+./bin/llmmesh sync --target omp --server http://192.0.2.10:8480 --hostname mac-studio-01 --dry-run
+```
+
+#### Python / Agent Pipelines (JSON SDK Manifest)
+
+```bash
+./bin/llmmesh sync --target json --server http://192.0.2.10:8480 --output llmmesh.json
+```
+
+Consume directly from Python with zero proxy overhead:
+
+```python
+import json, os
+from openai import OpenAI
+
+manifest = json.load(open("llmmesh.json"))
+coder = manifest["roles"]["primary-coder"]
+
+client = OpenAI(
+    base_url=coder["base_url"],  # http://127.0.0.1:8080/v1 locally or 1-hop LAN IP remotely
+    api_key=os.environ.get(coder.get("api_key_env", ""), "not-needed"),
+)
+resp = client.chat.completions.create(
+    model=coder["model"],
+    messages=[{"role": "user", "content": "Write a lock-free ring buffer in Go."}],
+)
+```
+
+---
+
+### Host-Aware Loopback Controls (`disable_loopback` & `loopback_host`)
+
+By default, when the caller's hostname matches a node's `hostname` or `host_aliases`, both the prober and exporters rewrite requests to `127.0.0.1:<port>` for 0-hop loopback routing. Two optional per-node fields handle specialized bind topologies:
+
+- **`disable_loopback: true`** — Never rewrite to `127.0.0.1`; always use the node's direct LAN/Tailscale address even on the local host (essential for workers bound exclusively to a Tailscale interface such as `--host 100.64.0.30` where `127.0.0.1` returns `connection refused`).
+- **`loopback_host: "<ip>"`** — Override the default `127.0.0.1` loopback target when `disable_loopback` is `false` (for example `127.0.0.2` or `::1`).
+
+---
+
+### Level 2 HA: Primary + Read-Only Follower
+
+Run a second `llmmesh` instance on another host in read-only Follower mode so clients, OMP, and pipelines seamlessly fail over if the Primary goes down:
+
+```bash
+# Primary (writes enabled, exports GET /api/v1/state with ETag + Bearer auth)
+export LLMMESH_API_TOKEN="$(openssl rand -hex 32)"
+./bin/llmmesh serve --listen 0.0.0.0:8480
+
+# Follower on another machine (--follow automatically enforces --read-only)
+export LLMMESH_API_TOKEN="<same-or-local-token>"
+export LLMMESH_FOLLOW_TOKEN="<primary-api-token>"
+./bin/llmmesh serve --listen 0.0.0.0:8480 --follow http://192.0.2.10:8480 --follow-interval 30s
+```
+
+- **Zero split-brain:** `--follow` forces `--read-only=true`, returning HTTP `405 Method Not Allowed` on all node/role/import mutations while keeping reads, exports, and `POST /api/v1/probe` active.
+- **ETag / 304 mirroring:** Follower pulls `GET /api/v1/state` with `If-None-Match` and writes local `state.json` atomically only when canonical topology changes.
+- **Independent probing & singleflight coalescing:** Each Follower probes worker nodes directly; concurrent `POST /api/v1/probe` requests coalesce onto a single in-flight probe burst.
+- **CLI multi-server failover:** Pass comma-separated servers to `sync` and `probe`:
+  ```bash
+  ./bin/llmmesh sync --target omp --server http://192.0.2.10:8480,http://192.0.2.20:8480
+  ./bin/llmmesh probe --server http://192.0.2.10:8480,http://192.0.2.20:8480
+  ```
+
+### Native OMP Extension (Zero-Daemon Live Registration)
+
+Instead of running a background sync daemon, install [`integrations/omp-extension/`](integrations/omp-extension/README.md) into `~/.omp/agent/extensions/llmmesh/index.ts`. It registers live providers via `api.registerProvider()` with 3-tier failover (`Primary -> Follower -> local cache`), exposes `/mesh-sync` (and `/mesh-sync probe`), and reloads cleanly on `/reload`.
+
+---
+
+## CLI Reference
+
+| Command | Description | Key Flags |
+|---|---|---|
+| `llmmesh serve` | Run REST API, embedded UI, background prober, and optional Follower mirror | `--listen`, `--data-dir`, `--probe-interval`, `--probe-timeout`, `--api-token`, `--require-auth-read`, `--enable-mode-control`, `--read-only`, `--follow`, `--follow-interval`, `--follow-token`, `--hostname` / `--host` |
+| `llmmesh sync` | Generate/merge host-aware OMP YAML or JSON SDK manifest (multi-server failover) | `--target (omp\|json)`, `--output`, `--server url1,url2`, `--token`, `--hostname` / `--host`, `--transport (auto\|lan\|tailscale)`, `--dry-run` |
+| `llmmesh import-seed` | Atomically import nodes & roles from YAML/JSON seed | `--file`, `--data-dir`, `--replace`, `--server`, `--token` |
+| `llmmesh probe` | One-shot concurrent probe of all nodes or a single node (multi-server failover) | `--node`, `--timeout`, `--hostname` / `--host`, `--transport`, `--json`, `--server url1,url2` |
+| `llmmesh version` | Print version, commit, build date, Go version, platform | — |
+
+---
+
+## REST API Overview
+
+| Method & Path | Description | Auth (when token set) |
+|---|---|---|
+| `GET /` | Embedded single-file dark-mode UI | Public |
+| `GET /healthz` | Liveness check | Public |
+| `GET /api/v1/status` | Cluster counts, uptime, feature flags, Follower sync status | Public (or Bearer with `--require-auth-read`) |
+| `GET /api/v1/state` | Canonical `StateFile` export with strong SHA-256 `ETag` (`304 Not Modified`) | **Bearer Required** (whenever token set) |
+| `GET /api/v1/nodes` | List nodes + RAM snapshots + resolved endpoints (`?hostname=&transport=`) | Public (or Bearer) |
+| `POST /api/v1/nodes` | Create node | **Bearer Required** |
+| `PUT /api/v1/nodes/{id}` | Update node | **Bearer Required** |
+| `DELETE /api/v1/nodes/{id}` | Delete node (`409 Conflict` if referenced by a role) | **Bearer Required** |
+| `POST /api/v1/nodes/{id}/probe` | Trigger immediate probe for one node | **Bearer Required** |
+| `POST /api/v1/nodes/{id}/mode` | Trigger opt-in allowlisted SSH `systemctl` mode switch | **Bearer Required + Opt-In Locks** |
+| `GET /api/v1/roles` | List roles with resolved direct endpoints & health | Public (or Bearer) |
+| `POST/PUT/DELETE /api/v1/roles[/{id}]` | Manage roles (enforces node referential integrity) | **Bearer Required** |
+| `POST /api/v1/probe` | Trigger immediate full-cluster probe | **Bearer Required** |
+| `GET /api/v1/export/omp` | Host-aware Oh My Pi YAML preview | Public (or Bearer) |
+| `GET /api/v1/export/json` | Host-aware JSON SDK manifest | Public (or Bearer) |
+| `POST /api/v1/import-seed` | Bulk import YAML/JSON seed (`?replace=true\|false`) | **Bearer Required** |
+
+---
+
+## Security Model
+
+1. **Constant-Time Bearer Authentication:** When `LLMMESH_API_TOKEN` (or `--api-token`) is set, all mutating endpoints (`POST`, `PUT`, `DELETE`) require `Authorization: Bearer <token>` validated with `crypto/subtle.ConstantTimeCompare`. Set `LLMMESH_AUTH_READ=true` (or `--require-auth-read`) to protect read APIs as well.
+2. **Secure-by-Default Binding:** `llmmesh serve` binds to `127.0.0.1:8480` by default and logs an explicit warning if exposed on a non-loopback address without an API token.
+3. **No Plaintext LLM Secrets in `state.json`:** Nodes configured with `auth_mode: bearer` store only an environment variable name (`api_key_env`), never raw API keys. `state.json` is written with `0600` permissions inside a `0700` data directory.
+4. **Opt-In Allowlisted SSH Mode Control:**
+   - **Double-locked off by default:** Requires BOTH server-level `LLMMESH_ENABLE_MODE_CONTROL=true` AND per-node `mode_control.enabled: true`.
+   - **Zero shell interpolation:** Commands are executed directly via `os/exec.CommandContext("ssh", ...)` with `BatchMode=yes`, `StrictHostKeyChecking=yes` (default), `--` option termination, and `systemctl stop/start -- <units>`.
+   - **Strict allowlist:** Every unit must match `^[a-zA-Z0-9][a-zA-Z0-9@_.-]{0,127}\.service$` AND appear explicitly in `mode_control.allowed_units`.
+   - Configure remote sudoers narrowly so the SSH user can only stop/start the specific LLM `.service` units:
+     ```sudoers
+     llmops ALL=(root) NOPASSWD: /bin/systemctl start -- vllm-reasoning.service, /bin/systemctl stop -- vllm-reasoning.service, /bin/systemctl start -- vllm-vision.service, /bin/systemctl stop -- vllm-vision.service
+     ```
+5. **Air-Gapped Browser Hardening:** The embedded UI serves strict `Content-Security-Policy`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, escapes all dynamic values before rendering, and stores user-entered Bearer tokens solely in tab-scoped `sessionStorage`.
+
+---
+
+## Service Deployment
+
+- **Linux (`systemd`):** See [`examples/systemd/llmmesh.service`](examples/systemd/llmmesh.service) (Primary) and [`examples/systemd/llmmesh-follower.service`](examples/systemd/llmmesh-follower.service) (Read-Only Follower)
+- **macOS (`launchd`):** See [`examples/launchd/com.llmmesh.plist`](examples/launchd/com.llmmesh.plist)
+
+---
+
+## License
+
+MIT License — see [LICENSE](LICENSE).

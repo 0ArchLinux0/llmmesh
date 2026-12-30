@@ -1,0 +1,37 @@
+[Unit]
+Description=llmmesh Zero-Proxy LLM Cluster Control Plane
+Documentation=https://github.com/your-org/llmmesh
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=llmmesh
+Group=llmmesh
+
+# Store secrets (e.g. LLMMESH_API_TOKEN) in /etc/llmmesh/env with chmod 0600
+EnvironmentFile=-/etc/llmmesh/env
+Environment=LLMMESH_DATA_DIR=/var/lib/llmmesh
+Environment=LLMMESH_LISTEN=0.0.0.0:8480
+Environment=LLMMESH_PROBE_INTERVAL=15s
+Environment=LLMMESH_ENABLE_MODE_CONTROL=false
+
+ExecStart=/usr/local/bin/llmmesh serve
+Restart=on-failure
+RestartSec=3s
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/llmmesh
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryMax=64M
+
+[Install]
+WantedBy=multi-user.target

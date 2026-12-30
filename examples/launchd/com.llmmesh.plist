@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.llmmesh.agent</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/local/bin/llmmesh</string>
+    <string>serve</string>
+    <string>--listen</string>
+    <string>0.0.0.0:8480</string>
+    <string>--probe-interval</string>
+    <string>15s</string>
+  </array>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>LLMMESH_DATA_DIR</key>
+    <string>/Users/YOUR_USER/.local/share/llmmesh</string>
+    <!-- Generate a strong random token: openssl rand -hex 32 -->
+    <key>LLMMESH_API_TOKEN</key>
+    <string>REPLACE_WITH_RANDOM_TOKEN</string>
+    <key>LLMMESH_ENABLE_MODE_CONTROL</key>
+    <string>false</string>
+  </dict>
+
+  <key>RunAtLoad</key>
+  <true/>
+
+  <key>KeepAlive</key>
+  <true/>
+
+  <key>StandardOutPath</key>
+  <string>/Users/YOUR_USER/Library/Logs/llmmesh.out.log</string>
+
+  <key>StandardErrorPath</key>
+  <string>/Users/YOUR_USER/Library/Logs/llmmesh.err.log</string>
+</dict>
+</plist>

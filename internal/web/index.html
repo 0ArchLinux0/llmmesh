@@ -1,0 +1,1136 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>llmmesh — Zero-Proxy LLM Cluster Control Plane</title>
+<style>
+  :root {
+    --bg: #090d13;
+    --bg-elev: #111824;
+    --bg-card: #141d2b;
+    --bg-input: #0c121b;
+    --border: #1f2d42;
+    --border-hi: #2d4263;
+    --text: #e6edf7;
+    --text-muted: #8ea0b8;
+    --text-dim: #5e728d;
+    --green: #10b981;
+    --green-bg: rgba(16, 185, 129, 0.14);
+    --sky: #38bdf8;
+    --sky-bg: rgba(56, 189, 248, 0.14);
+    --amber: #f59e0b;
+    --amber-bg: rgba(245, 158, 11, 0.15);
+    --rose: #f43f5e;
+    --rose-bg: rgba(244, 63, 94, 0.15);
+    --violet: #a78bfa;
+    --violet-bg: rgba(167, 139, 250, 0.15);
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0;
+    background: var(--bg); color: var(--text);
+    font-family: var(--sans); font-size: 14px; line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: var(--sky); text-decoration: none; }
+  button, input, select, textarea {
+    font-family: inherit; font-size: 13px; color: var(--text);
+  }
+  button {
+    cursor: pointer; border: 1px solid var(--border-hi);
+    background: #182436; border-radius: 6px; padding: 6px 12px;
+    transition: background .15s, border-color .15s, transform .05s;
+  }
+  button:hover { background: #203048; border-color: #3d5a87; }
+  button:active { transform: translateY(1px); }
+  button.primary { background: #0e6f56; border-color: #149674; color: #f0fdf4; font-weight: 600; }
+  button.primary:hover { background: #108467; }
+  button.danger { background: rgba(244,63,94,.16); border-color: rgba(244,63,94,.45); color: #fda4af; }
+  button.danger:hover { background: rgba(244,63,94,.28); }
+  button.sm { padding: 3px 8px; font-size: 12px; }
+  input, select, textarea {
+    background: var(--bg-input); border: 1px solid var(--border);
+    border-radius: 6px; padding: 6px 10px; outline: none;
+  }
+  input:focus, select:focus, textarea:focus { border-color: var(--sky); }
+
+  /* Header */
+  header {
+    position: sticky; top: 0; z-index: 20;
+    background: rgba(9, 13, 19, 0.92); backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--border);
+    padding: 12px 20px;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 12px; justify-content: space-between;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .logo {
+    width: 30px; height: 30px; border-radius: 8px;
+    background: linear-gradient(135deg, #10b981, #0284c7);
+    display: grid; place-items: center; font-weight: 800; color: #04131c; font-family: var(--mono);
+  }
+  .brand h1 { margin: 0; font-size: 16px; letter-spacing: -0.02em; }
+  .brand .sub { font-size: 11px; color: var(--text-muted); font-family: var(--mono); }
+  .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .field-inline { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--text-muted); }
+  .field-inline input { width: 155px; font-family: var(--mono); font-size: 12px; }
+  .field-inline select { font-family: var(--mono); font-size: 12px; }
+
+  /* Layout */
+  main { max-width: 1380px; margin: 0 auto; padding: 18px 20px 60px; }
+
+  /* KPI Strip */
+  .kpi-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+    gap: 12px; margin-bottom: 18px;
+  }
+  .kpi {
+    background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px;
+    padding: 14px 16px;
+  }
+  .kpi .label { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--text-muted); }
+  .kpi .val { font-size: 24px; font-weight: 700; margin-top: 4px; font-family: var(--mono); }
+  .kpi .hint { font-size: 11px; color: var(--text-dim); margin-top: 3px; }
+
+  /* Tabs */
+  .tabs {
+    display: flex; gap: 6px; border-bottom: 1px solid var(--border); margin-bottom: 18px;
+    flex-wrap: wrap;
+  }
+  .tab {
+    background: transparent; border: none; border-bottom: 2px solid transparent;
+    border-radius: 0; padding: 8px 14px; color: var(--text-muted); font-weight: 600;
+  }
+  .tab:hover { background: transparent; color: var(--text); }
+  .tab.active { color: var(--sky); border-bottom-color: var(--sky); }
+  .panel { display: none; }
+  .panel.active { display: block; }
+
+  /* Section header */
+  .sec-head {
+    display: flex; align-items: center; justify-content: space-between;
+    margin-bottom: 12px; gap: 10px; flex-wrap: wrap;
+  }
+  .sec-head h2 { margin: 0; font-size: 15px; }
+
+  /* Badges */
+  .badge {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 2px 8px; border-radius: 999px; font-size: 11px;
+    font-weight: 600; font-family: var(--mono); border: 1px solid transparent;
+    white-space: nowrap;
+  }
+  .b-online { color: var(--green); background: var(--green-bg); border-color: rgba(16,185,129,.35); }
+  .b-offline { color: var(--rose); background: var(--rose-bg); border-color: rgba(244,63,94,.35); }
+  .b-degraded { color: var(--amber); background: var(--amber-bg); border-color: rgba(245,158,11,.35); }
+  .b-disabled { color: var(--text-muted); background: rgba(142,160,184,.12); border-color: var(--border); }
+  .b-hop0 { color: var(--green); background: var(--green-bg); border-color: rgba(16,185,129,.35); }
+  .b-hop1 { color: var(--sky); background: var(--sky-bg); border-color: rgba(56,189,248,.35); }
+  .b-backend { color: var(--violet); background: var(--violet-bg); border-color: rgba(167,139,250,.35); }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; display: inline-block; }
+
+  /* Node Cards */
+  .node-grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 14px;
+  }
+  .card {
+    background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px;
+    padding: 14px 16px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .card-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+  .card-title { font-weight: 700; font-size: 15px; }
+  .card-sub { font-size: 12px; color: var(--text-muted); font-family: var(--mono); }
+  .endpoint-box {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    background: var(--bg-input); border: 1px solid var(--border); border-radius: 6px;
+    padding: 6px 10px; font-family: var(--mono); font-size: 12px; overflow-x: auto;
+  }
+  .meta-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; color: var(--text-muted); }
+  .models-list {
+    display: flex; flex-direction: column; gap: 4px;
+    border-top: 1px dashed var(--border); padding-top: 8px;
+  }
+  .model-chip {
+    display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    background: rgba(255,255,255,.025); border: 1px solid var(--border);
+    border-radius: 5px; padding: 4px 8px; font-family: var(--mono); font-size: 11.5px;
+  }
+  .card-actions {
+    display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap;
+    border-top: 1px solid var(--border); padding-top: 10px; margin-top: auto;
+  }
+  .mode-bar {
+    background: rgba(245, 158, 11, 0.06); border: 1px solid rgba(245, 158, 11, 0.25);
+    border-radius: 6px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px;
+  }
+  .mode-bar .mode-head { font-size: 11px; color: var(--amber); font-weight: 600; text-transform: uppercase; letter-spacing: .05em; }
+  .mode-btns { display: flex; flex-wrap: wrap; gap: 6px; }
+
+  /* Tables */
+  .table-wrap {
+    overflow-x: auto; background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px;
+  }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 10px 12px; border-bottom: 1px solid var(--border); font-size: 13px; }
+  th { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--text-muted); background: var(--bg-elev); }
+  tr:last-child td { border-bottom: none; }
+  .mono { font-family: var(--mono); font-size: 12px; }
+
+  /* Code / Export */
+  .export-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 16px; }
+  pre.code {
+    margin: 0; padding: 14px; background: var(--bg-input); border: 1px solid var(--border);
+    border-radius: 8px; overflow: auto; max-height: 460px;
+    font-family: var(--mono); font-size: 12px; line-height: 1.5; color: #cbd5e1;
+  }
+
+  /* Topology banner */
+  .topo-card {
+    background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px;
+    padding: 14px 16px; margin-bottom: 18px;
+  }
+  .topo-nodes { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 10px; }
+  .topo-pill {
+    background: var(--bg-input); border: 1px solid var(--border); border-radius: 8px;
+    padding: 8px 12px; font-family: var(--mono); font-size: 12px;
+  }
+  .follower-banner {
+    display: none; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
+    background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.4);
+    color: #fde68a; border-radius: 10px; padding: 10px 14px; margin-bottom: 16px;
+    font-size: 12.5px;
+  }
+  .follower-banner.show { display: flex; }
+
+  /* Modals */
+  dialog {
+    background: var(--bg-elev); color: var(--text); border: 1px solid var(--border-hi);
+    border-radius: 10px; padding: 0; width: min(560px, 94vw);
+    box-shadow: 0 24px 60px rgba(0,0,0,.65);
+  }
+  dialog::backdrop { background: rgba(3, 6, 12, 0.72); backdrop-filter: blur(2px); }
+  .dlg-head {
+    padding: 14px 18px; border-bottom: 1px solid var(--border);
+    display: flex; justify-content: space-between; align-items: center;
+  }
+  .dlg-head h3 { margin: 0; font-size: 15px; }
+  .dlg-body { padding: 16px 18px; display: grid; gap: 10px; }
+  .dlg-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .form-row { display: flex; flex-direction: column; gap: 4px; }
+  .form-row label { font-size: 11.5px; color: var(--text-muted); }
+  .dlg-foot {
+    padding: 12px 18px; border-top: 1px solid var(--border);
+    display: flex; justify-content: flex-end; gap: 8px;
+  }
+
+  /* Toast */
+  #toast {
+    position: fixed; right: 18px; bottom: 18px; z-index: 99;
+    max-width: 440px; padding: 10px 14px; border-radius: 8px;
+    background: var(--bg-elev); border: 1px solid var(--border-hi);
+    box-shadow: 0 10px 30px rgba(0,0,0,.5); display: none; font-size: 13px;
+  }
+  #toast.show { display: block; }
+  #toast.err { border-color: var(--rose); color: #fecdd3; }
+  #toast.ok { border-color: var(--green); color: #d1fae5; }
+  .empty {
+    padding: 36px 20px; text-align: center; color: var(--text-muted);
+    background: var(--bg-card); border: 1px dashed var(--border); border-radius: 10px;
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <div class="logo">LM</div>
+    <div>
+      <h1>llmmesh</h1>
+      <div class="sub" id="hdr-sub">Zero-Proxy Control Plane · Offline UI</div>
+    </div>
+  </div>
+  <div class="toolbar">
+    <label class="field-inline" title="Simulate endpoint resolution from any host in your cluster">
+      Caller:
+      <input id="caller-host" type="text" placeholder="caller hostname">
+    </label>
+    <label class="field-inline">
+      Transport:
+      <select id="transport-mode">
+        <option value="auto">auto</option>
+        <option value="lan">lan</option>
+        <option value="tailscale">tailscale</option>
+      </select>
+    </label>
+    <button id="btn-token" title="Configure Bearer API token for write operations">Auth Token</button>
+    <button id="btn-probe" class="primary">Probe Cluster</button>
+    <label class="field-inline" style="cursor:pointer;">
+      <input id="auto-refresh" type="checkbox" checked style="width:auto;">
+      Auto 10s
+    </label>
+  </div>
+</header>
+
+<main>
+  <section id="follower-banner" class="follower-banner" role="status">
+    <div>
+      <strong>[FOLLOWER · READ-ONLY]</strong>
+      <span id="follower-banner-detail" class="mono" style="margin-left:8px;"></span>
+    </div>
+    <span class="badge b-degraded">State mutations disabled</span>
+  </section>
+
+  <section class="kpi-grid">
+    <div class="kpi">
+      <div class="label">Nodes Online</div>
+      <div class="val" id="kpi-nodes">0 / 0</div>
+      <div class="hint" id="kpi-backends">RAM snapshots only</div>
+    </div>
+    <div class="kpi">
+      <div class="label">Live Models</div>
+      <div class="val" id="kpi-models">0</div>
+      <div class="hint">Discovered across backends</div>
+    </div>
+    <div class="kpi">
+      <div class="label">Active Roles</div>
+      <div class="val" id="kpi-roles">0</div>
+      <div class="hint">Logical workload routes</div>
+    </div>
+    <div class="kpi">
+      <div class="label">Data Plane</div>
+      <div class="val" style="color:var(--green);font-size:18px;padding-top:4px;">ZERO-PROXY</div>
+      <div class="hint" id="kpi-uptime">0-hop loopback / 1-hop direct</div>
+    </div>
+  </section>
+
+  <section class="topo-card">
+    <div class="sec-head" style="margin-bottom:0;">
+      <h2>Direct Routing Preview <span class="mono" style="color:var(--text-muted);font-weight:400;" id="topo-caller-label"></span></h2>
+      <span class="badge b-hop0">Control Plane Never Proxies Inference Traffic</span>
+    </div>
+    <div class="topo-nodes" id="topo-strip"></div>
+  </section>
+
+  <nav class="tabs">
+    <button class="tab active" data-tab="nodes">Nodes</button>
+    <button class="tab" data-tab="roles">Roles</button>
+    <button class="tab" data-tab="exports">Exports &amp; Sync</button>
+  </nav>
+
+  <!-- NODES PANEL -->
+  <section class="panel active" id="panel-nodes">
+    <div class="sec-head">
+      <h2>Cluster Worker Nodes</h2>
+      <div style="display:flex;gap:8px;">
+        <button id="btn-add-node" class="primary">+ Add Node</button>
+      </div>
+    </div>
+    <div id="nodes-container" class="node-grid"></div>
+  </section>
+
+  <!-- ROLES PANEL -->
+  <section class="panel" id="panel-roles">
+    <div class="sec-head">
+      <h2>Logical Roles</h2>
+      <div style="display:flex;gap:8px;">
+        <button id="btn-add-role" class="primary">+ Add Role</button>
+      </div>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Role</th>
+            <th>Target Node</th>
+            <th>Direct Endpoint</th>
+            <th>Model</th>
+            <th>Capabilities</th>
+            <th>Health</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody id="roles-tbody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- EXPORTS PANEL -->
+  <section class="panel" id="panel-exports">
+    <div class="sec-head">
+      <h2>Host-Aware Config Exports</h2>
+      <button id="btn-refresh-exports">Refresh Previews</button>
+    </div>
+    <div class="export-grid">
+      <div class="card">
+        <div class="card-top">
+          <div>
+            <div class="card-title">Oh My Pi (<code>~/.omp/agent/models.yml</code>)</div>
+            <div class="card-sub">Non-destructive YAML merge · preserves unmanaged providers</div>
+          </div>
+          <button class="sm" id="btn-copy-omp">Copy YAML</button>
+        </div>
+        <div class="endpoint-box" id="cmd-sync-omp"></div>
+        <pre class="code" id="preview-omp">Loading...</pre>
+      </div>
+      <div class="card">
+        <div class="card-top">
+          <div>
+            <div class="card-title">JSON SDK Manifest (Python / Agent Pipelines)</div>
+            <div class="card-sub">Direct base_url &amp; failover endpoints for OpenAI-compatible SDKs</div>
+          </div>
+          <button class="sm" id="btn-copy-json">Copy JSON</button>
+        </div>
+        <div class="endpoint-box" id="cmd-sync-json"></div>
+        <pre class="code" id="preview-json">Loading...</pre>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- NODE MODAL -->
+<dialog id="dlg-node">
+  <form id="form-node" method="dialog">
+    <div class="dlg-head">
+      <h3 id="dlg-node-title">Add Node</h3>
+      <button type="button" class="sm" onclick="document.getElementById('dlg-node').close()">Close</button>
+    </div>
+    <div class="dlg-body">
+      <div class="dlg-grid2">
+        <div class="form-row">
+          <label>Node ID (slug) *</label>
+          <input name="id" required placeholder="mac-studio-01">
+        </div>
+        <div class="form-row">
+          <label>Display Name</label>
+          <input name="name" placeholder="Mac Studio M2 Ultra">
+        </div>
+      </div>
+      <div class="dlg-grid2">
+        <div class="form-row">
+          <label>OS Hostname (for 0-hop loopback) *</label>
+          <input name="hostname" required placeholder="studio-mac-01">
+        </div>
+        <div class="form-row">
+          <label>Backend</label>
+          <select name="backend">
+            <option value="auto">auto (detect)</option>
+            <option value="llamacpp">llama.cpp</option>
+            <option value="vllm">vLLM</option>
+            <option value="omlx">oMLX</option>
+            <option value="ollama">Ollama</option>
+            <option value="openai">OpenAI-compatible</option>
+          </select>
+        </div>
+      </div>
+      <div class="dlg-grid2">
+        <div class="form-row">
+          <label>LAN Address / IP *</label>
+          <input name="address" required placeholder="192.0.2.10">
+        </div>
+        <div class="form-row">
+          <label>Tailscale Address (optional)</label>
+          <input name="tailscale_address" placeholder="100.64.0.10">
+        </div>
+      </div>
+      <div class="dlg-grid2">
+        <div class="form-row">
+          <label>Port *</label>
+          <input name="port" type="number" min="1" max="65535" required value="8080">
+        </div>
+        <div class="form-row">
+          <label>API Path</label>
+          <input name="api_path" value="/v1">
+        </div>
+      </div>
+      <div class="dlg-grid2">
+        <div class="form-row">
+          <label>Hardware Label</label>
+          <input name="hardware" placeholder="Apple M2 Ultra 192GB">
+        </div>
+        <div class="form-row">
+          <label>Tags (comma-separated)</label>
+          <input name="tags" placeholder="apple-silicon, coding">
+        </div>
+      </div>
+      <div class="dlg-grid2">
+        <div class="form-row">
+          <label>Auth Mode</label>
+          <select name="auth_mode">
+            <option value="none">none</option>
+            <option value="bearer">bearer (env var)</option>
+          </select>
+        </div>
+        <div class="form-row">
+          <label>API Key Env Var Name</label>
+          <input name="api_key_env" placeholder="VLLM_API_KEY">
+        </div>
+      </div>
+      <div class="dlg-grid2">
+        <div class="form-row">
+          <label>Loopback Host Override (optional)</label>
+          <input name="loopback_host" placeholder="127.0.0.1">
+        </div>
+        <div class="form-row" style="justify-content:flex-end;">
+          <label style="display:flex;align-items:center;gap:8px;font-size:13px;color:var(--text);padding-bottom:6px;">
+            <input name="disable_loopback" type="checkbox" style="width:auto;"> Disable 127.0.0.1 loopback rewrite
+          </label>
+        </div>
+      </div>
+      <label style="display:flex;align-items:center;gap:8px;font-size:13px;">
+        <input name="enabled" type="checkbox" checked style="width:auto;"> Enabled
+      </label>
+    </div>
+    <div class="dlg-foot">
+      <button type="button" onclick="document.getElementById('dlg-node').close()">Cancel</button>
+      <button type="submit" class="primary">Save Node</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- ROLE MODAL -->
+<dialog id="dlg-role">
+  <form id="form-role" method="dialog">
+    <div class="dlg-head">
+      <h3 id="dlg-role-title">Add Role</h3>
+      <button type="button" class="sm" onclick="document.getElementById('dlg-role').close()">Close</button>
+    </div>
+    <div class="dlg-body">
+      <div class="dlg-grid2">
+        <div class="form-row">
+          <label>Role ID (slug) *</label>
+          <input name="id" required placeholder="coder">
+        </div>
+        <div class="form-row">
+          <label>Display Name</label>
+          <input name="name" placeholder="Primary Coder">
+        </div>
+      </div>
+      <div class="dlg-grid2">
+        <div class="form-row">
+          <label>Target Node *</label>
+          <select name="node_id" id="role-node-select" required></select>
+        </div>
+        <div class="form-row">
+          <label>OMP Provider Key (optional)</label>
+          <input name="provider_name" placeholder="llmmesh-coder">
+        </div>
+      </div>
+      <div class="dlg-grid2">
+        <div class="form-row">
+          <label>Pinned Model ID (empty = auto live)</label>
+          <input name="model_id" placeholder="qwen2.5-coder-32b">
+        </div>
+        <div class="form-row">
+          <label>Fallback Node IDs (comma-separated)</label>
+          <input name="fallback_node_ids" placeholder="gpu-01">
+        </div>
+      </div>
+      <div class="dlg-grid2">
+        <div class="form-row">
+          <label>Context Window</label>
+          <input name="context_window" type="number" min="0" placeholder="131072">
+        </div>
+        <div class="form-row">
+          <label>Max Output Tokens</label>
+          <input name="max_tokens" type="number" min="0" placeholder="8192">
+        </div>
+      </div>
+      <div style="display:flex;gap:18px;flex-wrap:wrap;">
+        <label style="display:flex;align-items:center;gap:6px;"><input name="supports_tools" type="checkbox" checked style="width:auto;"> Supports Tools</label>
+        <label style="display:flex;align-items:center;gap:6px;"><input name="reasoning" type="checkbox" style="width:auto;"> Reasoning Model</label>
+        <label style="display:flex;align-items:center;gap:6px;"><input name="enabled" type="checkbox" checked style="width:auto;"> Enabled</label>
+      </div>
+    </div>
+    <div class="dlg-foot">
+      <button type="button" onclick="document.getElementById('dlg-role').close()">Cancel</button>
+      <button type="submit" class="primary">Save Role</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- TOKEN MODAL -->
+<dialog id="dlg-token">
+  <form id="form-token" method="dialog">
+    <div class="dlg-head">
+      <h3>Bearer API Token</h3>
+      <button type="button" class="sm" onclick="document.getElementById('dlg-token').close()">Close</button>
+    </div>
+    <div class="dlg-body">
+      <p style="margin:0;color:var(--text-muted);font-size:12.5px;">
+        Stored only in browser <code>sessionStorage</code> for this tab. Required for write operations when <code>LLMMESH_API_TOKEN</code> is enabled on the server.
+      </p>
+      <div class="form-row">
+        <label>Bearer Token</label>
+        <input id="token-input" type="password" autocomplete="off" placeholder="Paste LLMMESH_API_TOKEN">
+      </div>
+    </div>
+    <div class="dlg-foot">
+      <button type="button" class="danger" id="btn-clear-token">Clear</button>
+      <button type="submit" class="primary">Save Token</button>
+    </div>
+  </form>
+</dialog>
+
+<div id="toast"></div>
+
+<script>
+(() => {
+  const state = {
+    status: null,
+    nodes: [],
+    roles: [],
+    editingNodeId: null,
+    editingRoleId: null,
+    timer: null,
+  };
+
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({
+    '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+  }[c]));
+
+  function toast(msg, kind = 'ok') {
+    const el = $('toast');
+    el.textContent = msg;
+    el.className = 'show ' + kind;
+    clearTimeout(el._t);
+    el._t = setTimeout(() => { el.className = ''; }, 4200);
+  }
+
+  function getToken() { return sessionStorage.getItem('llmmesh_token') || ''; }
+  function setToken(t) {
+    if (t) sessionStorage.setItem('llmmesh_token', t);
+    else sessionStorage.removeItem('llmmesh_token');
+    updateTokenBtn();
+  }
+  function updateTokenBtn() {
+    const has = !!getToken();
+    $('btn-token').textContent = has ? 'Token: Set' : 'Auth Token';
+    $('btn-token').style.borderColor = has ? 'var(--green)' : '';
+  }
+
+  function queryParams() {
+    const p = new URLSearchParams();
+    const h = $('caller-host').value.trim();
+    const tr = $('transport-mode').value;
+    if (h) p.set('hostname', h);
+    if (tr) p.set('transport', tr);
+    return p.toString();
+  }
+
+  async function api(path, opts = {}) {
+    const headers = Object.assign({ 'Accept': 'application/json' }, opts.headers || {});
+    const tok = getToken();
+    if (tok) headers['Authorization'] = 'Bearer ' + tok;
+    if (opts.body && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
+    const resp = await fetch(path, Object.assign({}, opts, { headers }));
+    const text = await resp.text();
+    if (!resp.ok) {
+      let msg = text || resp.statusText;
+      try { const j = JSON.parse(text); if (j.error) msg = j.error; } catch (_) {}
+      if (resp.status === 401) {
+        $('dlg-token').showModal();
+      }
+      throw new Error(msg);
+    }
+    if (opts.rawText) return text;
+    return text ? JSON.parse(text) : null;
+  }
+
+  function statusBadge(st) {
+    const s = (st || 'unknown').toLowerCase();
+    const cls = s === 'online' ? 'b-online' : s === 'degraded' ? 'b-degraded' : s === 'disabled' ? 'b-disabled' : 'b-offline';
+    return `<span class="badge ${cls}"><span class="dot"></span>${esc(s.toUpperCase())}</span>`;
+  }
+
+  function hopBadge(ep) {
+    if (!ep) return '';
+    if (ep.is_loopback) return `<span class="badge b-hop0">0-HOP LOOPBACK</span>`;
+    return `<span class="badge b-hop1">1-HOP ${esc((ep.transport || 'DIRECT').toUpperCase())}</span>`;
+  }
+
+  function fmtUptime(sec) {
+    if (!sec || sec < 60) return `${sec || 0}s uptime`;
+    const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60);
+    return h > 0 ? `${h}h ${m}m uptime` : `${m}m uptime`;
+  }
+
+  async function refreshAll() {
+    try {
+      const qs = queryParams();
+      const [status, nodes, roles] = await Promise.all([
+        api('/api/v1/status'),
+        api('/api/v1/nodes?' + qs),
+        api('/api/v1/roles?' + qs),
+      ]);
+      state.status = status;
+      state.nodes = nodes || [];
+      state.roles = roles || [];
+
+      if (!$('caller-host').value && status && status.hostname) {
+        $('caller-host').placeholder = status.hostname;
+      }
+
+      renderHeader();
+      renderKPIs();
+      renderTopology();
+      renderNodes();
+      renderRoles();
+      if ($('panel-exports').classList.contains('active')) {
+        await refreshExports();
+      }
+    } catch (e) {
+      toast('Refresh failed: ' + e.message, 'err');
+    }
+  }
+
+  function renderHeader() {
+    const s = state.status;
+    if (!s) return;
+    const modeStr = s.mode_control_enabled ? 'Mode Control: ON' : 'Mode Control: OFF';
+    const authStr = s.auth_enabled ? 'Bearer Auth: ON' : 'Bearer Auth: Open';
+    const roStr = s.read_only ? ' · READ-ONLY FOLLOWER' : '';
+    $('hdr-sub').textContent = `v${s.version} · host:${s.hostname} · ${authStr} · ${modeStr}${roStr}`;
+
+    const banner = $('follower-banner');
+    const detail = $('follower-banner-detail');
+    if (s.read_only) {
+      const parts = [];
+      if (s.follow_primary) parts.push(`primary=${s.follow_primary}`);
+      if (s.follow_last_sync) parts.push(`last_sync=${new Date(s.follow_last_sync).toLocaleTimeString()}`);
+      if (s.follow_last_error) parts.push(`error=${s.follow_last_error}`);
+      detail.textContent = parts.join(' · ') || 'Mirroring static state from Primary';
+      banner.classList.add('show');
+    } else {
+      banner.classList.remove('show');
+    }
+    $('btn-add-node').style.display = s.read_only ? 'none' : '';
+    $('btn-add-role').style.display = s.read_only ? 'none' : '';
+  }
+
+  function renderKPIs() {
+    const s = state.status;
+    const totalModels = state.nodes.reduce((acc, item) => acc + ((item.snapshot && item.snapshot.models) ? item.snapshot.models.length : 0), 0);
+    const onlineCount = state.nodes.filter(item => item.snapshot && item.snapshot.online).length;
+    $('kpi-nodes').textContent = `${onlineCount} / ${state.nodes.length}`;
+    $('kpi-models').textContent = String(totalModels);
+    $('kpi-roles').textContent = String(state.roles.length);
+    if (s) {
+      $('kpi-uptime').textContent = `${fmtUptime(s.uptime_seconds)} · probe every ${s.probe_interval_seconds}s`;
+    }
+  }
+
+  function renderTopology() {
+    const caller = $('caller-host').value.trim() || (state.status ? state.status.hostname : 'local');
+    $('topo-caller-label').textContent = `from caller "${caller}" (${$('transport-mode').value})`;
+    const strip = $('topo-strip');
+    if (state.nodes.length === 0) {
+      strip.innerHTML = `<span style="color:var(--text-muted);font-size:12.5px;">No nodes registered yet. Add a node or run <code>llmmesh import-seed</code>.</span>`;
+      return;
+    }
+    strip.innerHTML = state.nodes.map(item => {
+      const ep = item.endpoint || {};
+      const arrow = ep.is_loopback ? '⚡ 0-hop →' : '→ 1-hop →';
+      const color = ep.is_loopback ? 'var(--green)' : 'var(--sky)';
+      return `<div class="topo-pill">
+        <span style="color:${color};font-weight:700;">${esc(arrow)}</span>
+        <strong>${esc(item.node.id)}</strong>
+        <span style="color:var(--text-muted);">${esc(ep.base_url || '')}</span>
+      </div>`;
+    }).join('');
+  }
+
+  function renderNodes() {
+    const box = $('nodes-container');
+    if (state.nodes.length === 0) {
+      box.innerHTML = `<div class="empty" style="grid-column:1/-1;">No worker nodes configured. Click <strong>+ Add Node</strong> or import a seed file.</div>`;
+      return;
+    }
+    const modeGlobal = state.status && state.status.mode_control_enabled;
+    const isReadOnly = !!(state.status && state.status.read_only);
+    box.innerHTML = state.nodes.map(item => {
+      const n = item.node;
+      const snap = item.snapshot || {};
+      const ep = item.endpoint || {};
+      const backend = snap.detected_backend && snap.detected_backend !== 'unknown' ? snap.detected_backend : (n.backend || 'auto');
+      const models = snap.models || [];
+
+      const modelRows = models.length > 0
+        ? models.map(m => {
+            const ctx = m.context_window ? `${Math.round(m.context_window / 1024)}k ctx` : '';
+            const loaded = m.loaded ? '<span style="color:var(--green);">●</span>' : '<span style="color:var(--text-dim);">○</span>';
+            return `<div class="model-chip"><span>${loaded} ${esc(m.id)}</span><span style="color:var(--text-muted);">${esc(ctx)}</span></div>`;
+          }).join('')
+        : `<div style="font-size:12px;color:var(--text-dim);">${snap.error ? esc(snap.error) : 'No live models discovered yet'}</div>`;
+
+      let extras = [];
+      if (snap.latency_ms > 0) extras.push(`${snap.latency_ms}ms`);
+      if (snap.detected_ctx > 0) extras.push(`${Math.round(snap.detected_ctx / 1024)}k ctx`);
+      if (snap.server_version) extras.push(`v${snap.server_version}`);
+      if (snap.slots_total > 0) extras.push(`slots ${snap.slots_busy || 0}/${snap.slots_total}`);
+      if (snap.vram_used_mb > 0) {
+        const vram = snap.vram_total_mb > 0
+          ? `${(snap.vram_used_mb/1024).toFixed(1)}/${(snap.vram_total_mb/1024).toFixed(0)} GB`
+          : `${(snap.vram_used_mb/1024).toFixed(1)} GB VRAM`;
+        extras.push(vram);
+      }
+
+      let modeHtml = '';
+      if (n.mode_control && n.mode_control.enabled && n.mode_control.modes && Object.keys(n.mode_control.modes).length > 0) {
+        const modeNames = Object.keys(n.mode_control.modes).sort();
+        const active = item.active_mode || '';
+        const btns = modeNames.map(mName => {
+          const isCur = active === mName;
+          return `<button class="sm ${isCur ? 'primary' : ''}" data-action="mode" data-id="${esc(n.id)}" data-mode="${esc(mName)}" ${!modeGlobal ? 'disabled title="Enable LLMMESH_ENABLE_MODE_CONTROL=true on server"' : ''}>${esc(mName)}</button>`;
+        }).join('');
+        modeHtml = `<div class="mode-bar">
+          <div class="mode-head">SSH Mode Control ${active ? `· Active: ${esc(active)}` : ''} ${!modeGlobal ? '(Server Lock OFF)' : ''}</div>
+          <div class="mode-btns">${btns}</div>
+        </div>`;
+      }
+
+      return `<article class="card">
+        <div class="card-top">
+          <div>
+            <div class="card-title">${esc(n.name || n.id)}</div>
+            <div class="card-sub">${esc(n.id)} · host: ${esc(n.hostname)}${n.hardware ? ' · ' + esc(n.hardware) : ''}</div>
+          </div>
+          ${statusBadge(snap.status || (n.enabled ? 'unknown' : 'disabled'))}
+        </div>
+        <div class="meta-row">
+          <span class="badge b-backend">${esc(backend)}</span>
+          ${hopBadge(ep)}
+          ${extras.map(x => `<span class="mono">${esc(x)}</span>`).join(' · ')}
+        </div>
+        <div class="endpoint-box">
+          <span>${esc(ep.base_url || '')}</span>
+          <button class="sm" data-action="copy" data-text="${esc(ep.base_url || '')}">Copy</button>
+        </div>
+        <div class="models-list">${modelRows}</div>
+        ${modeHtml}
+        <div class="card-actions">
+          <div style="display:flex;gap:6px;">
+            <button class="sm" data-action="probe-node" data-id="${esc(n.id)}">Probe</button>
+            ${isReadOnly ? '' : `<button class="sm" data-action="edit-node" data-id="${esc(n.id)}">Edit</button>`}
+          </div>
+          ${isReadOnly ? '' : `<button class="sm danger" data-action="del-node" data-id="${esc(n.id)}">Delete</button>`}
+        </div>
+      </article>`;
+    }).join('');
+  }
+
+  function renderRoles() {
+    const tbody = $('roles-tbody');
+    if (state.roles.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:28px;">No roles defined. Roles map logical tasks (e.g. coder, reasoner) to nodes.</td></tr>`;
+      return;
+    }
+    const isReadOnly = !!(state.status && state.status.read_only);
+    tbody.innerHTML = state.roles.map(item => {
+      const r = item.role;
+      const ep = item.endpoint || {};
+      const caps = item.capabilities || {};
+      const capParts = [];
+      if (caps.context_window) capParts.push(`${Math.round(caps.context_window / 1024)}k ctx`);
+      if (caps.max_tokens) capParts.push(`max ${caps.max_tokens}`);
+      if (caps.supports_tools) capParts.push('tools');
+      if (caps.reasoning) capParts.push('reasoning');
+
+      return `<tr>
+        <td>
+          <strong>${esc(r.name || r.id)}</strong>
+          <div class="mono" style="color:var(--text-muted);">${esc(r.id)} → ${esc(item.provider_name)}</div>
+        </td>
+        <td class="mono">${esc(r.node_id)}${(r.fallback_node_ids && r.fallback_node_ids.length) ? `<div style="color:var(--text-dim);">fb: ${esc(r.fallback_node_ids.join(', '))}</div>` : ''}</td>
+        <td>
+          <div class="mono">${esc(ep.base_url || '')}</div>
+          <div style="margin-top:3px;">${hopBadge(ep)}</div>
+        </td>
+        <td class="mono">${esc(item.primary_model || '(auto)')}</td>
+        <td class="mono" style="color:var(--text-muted);">${esc(capParts.join(' · ') || '—')}</td>
+        <td>${statusBadge(item.status)}</td>
+        <td>
+          ${isReadOnly ? '<span class="mono" style="color:var(--text-dim);">read-only</span>' : `<div style="display:flex;gap:6px;">
+            <button class="sm" data-action="edit-role" data-id="${esc(r.id)}">Edit</button>
+            <button class="sm danger" data-action="del-role" data-id="${esc(r.id)}">Delete</button>
+          </div>`}
+        </td>
+      </tr>`;
+    }).join('');
+  }
+
+  async function refreshExports() {
+    const qs = queryParams();
+    const origin = location.origin;
+    const caller = $('caller-host').value.trim();
+    const tr = $('transport-mode').value;
+    const hostFlag = caller ? ` --hostname ${caller}` : '';
+    const trFlag = tr && tr !== 'auto' ? ` --transport ${tr}` : '';
+    $('cmd-sync-omp').textContent = `llmmesh sync --target omp --server ${origin}${hostFlag}${trFlag}`;
+    $('cmd-sync-json').textContent = `llmmesh sync --target json --server ${origin}${hostFlag}${trFlag} --output llmmesh.json`;
+
+    try {
+      const [ompYaml, jsonManifest] = await Promise.all([
+        api('/api/v1/export/omp?' + qs, { rawText: true, headers: { Accept: 'application/yaml' } }),
+        api('/api/v1/export/json?' + qs, { rawText: true }),
+      ]);
+      $('preview-omp').textContent = ompYaml;
+      $('preview-json').textContent = jsonManifest;
+    } catch (e) {
+      toast('Export preview failed: ' + e.message, 'err');
+    }
+  }
+
+  // Event delegation for dynamic card/table actions
+  document.addEventListener('click', async (ev) => {
+    const btn = ev.target.closest('button[data-action]');
+    if (!btn) return;
+    const act = btn.dataset.action;
+    const id = btn.dataset.id;
+
+    try {
+      if (act === 'copy') {
+        await navigator.clipboard.writeText(btn.dataset.text || '');
+        toast('Copied to clipboard');
+      } else if (act === 'probe-node') {
+        btn.disabled = true;
+        await api(`/api/v1/nodes/${encodeURIComponent(id)}/probe`, { method: 'POST' });
+        toast(`Probed node ${id}`);
+        await refreshAll();
+      } else if (act === 'del-node') {
+        if (!confirm(`Delete node "${id}"?`)) return;
+        await api(`/api/v1/nodes/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        toast(`Deleted node ${id}`);
+        await refreshAll();
+      } else if (act === 'edit-node') {
+        openNodeModal(id);
+      } else if (act === 'mode') {
+        const mode = btn.dataset.mode;
+        if (!confirm(`Switch node "${id}" to mode "${mode}" via allowlisted SSH systemctl?`)) return;
+        btn.disabled = true;
+        const res = await api(`/api/v1/nodes/${encodeURIComponent(id)}/mode`, {
+          method: 'POST',
+          body: JSON.stringify({ mode, dry_run: false }),
+        });
+        toast(`Node ${id} switched to mode "${res.mode}" (${res.duration_ms}ms)`);
+        await refreshAll();
+      } else if (act === 'edit-role') {
+        openRoleModal(id);
+      } else if (act === 'del-role') {
+        if (!confirm(`Delete role "${id}"?`)) return;
+        await api(`/api/v1/roles/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        toast(`Deleted role ${id}`);
+        await refreshAll();
+      }
+    } catch (e) {
+      toast(e.message, 'err');
+      btn.disabled = false;
+    }
+  });
+
+  function openNodeModal(editId = null) {
+    const form = $('form-node');
+    form.reset();
+    state.editingNodeId = editId;
+    $('dlg-node-title').textContent = editId ? `Edit Node: ${editId}` : 'Add Node';
+    form.id.readOnly = !!editId;
+    if (editId) {
+      const found = state.nodes.find(x => x.node.id === editId);
+      if (found) {
+        const n = found.node;
+        form.id.value = n.id;
+        form.name.value = n.name || '';
+        form.hostname.value = n.hostname || '';
+        form.backend.value = n.backend || 'auto';
+        form.address.value = n.address || '';
+        form.tailscale_address.value = n.tailscale_address || '';
+        form.port.value = n.port || 8080;
+        form.api_path.value = n.api_path || '/v1';
+        form.hardware.value = n.hardware || '';
+        form.tags.value = (n.tags || []).join(', ');
+        form.auth_mode.value = n.auth_mode || 'none';
+        form.api_key_env.value = n.api_key_env || '';
+        form.loopback_host.value = n.loopback_host || '';
+        form.disable_loopback.checked = !!n.disable_loopback;
+        form.enabled.checked = !!n.enabled;
+      }
+    }
+    $('dlg-node').showModal();
+  }
+
+  function openRoleModal(editId = null) {
+    const form = $('form-role');
+    form.reset();
+    state.editingRoleId = editId;
+    $('dlg-role-title').textContent = editId ? `Edit Role: ${editId}` : 'Add Role';
+    form.id.readOnly = !!editId;
+
+    const sel = $('role-node-select');
+    sel.innerHTML = state.nodes.map(x => `<option value="${esc(x.node.id)}">${esc(x.node.id)} (${esc(x.node.hostname)})</option>`).join('');
+
+    if (editId) {
+      const found = state.roles.find(x => x.role.id === editId);
+      if (found) {
+        const r = found.role;
+        form.id.value = r.id;
+        form.name.value = r.name || '';
+        form.node_id.value = r.node_id;
+        form.provider_name.value = r.provider_name || '';
+        form.model_id.value = r.model_id || '';
+        form.fallback_node_ids.value = (r.fallback_node_ids || []).join(', ');
+        form.context_window.value = (r.capabilities && r.capabilities.context_window) || '';
+        form.max_tokens.value = (r.capabilities && r.capabilities.max_tokens) || '';
+        form.supports_tools.checked = !!(r.capabilities && r.capabilities.supports_tools);
+        form.reasoning.checked = !!(r.capabilities && r.capabilities.reasoning);
+        form.enabled.checked = !!r.enabled;
+      }
+    }
+    $('dlg-role').showModal();
+  }
+
+  $('form-node').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const f = ev.target;
+    const existing = state.editingNodeId ? state.nodes.find(x => x.node.id === state.editingNodeId)?.node : null;
+    const payload = Object.assign({}, existing || {}, {
+      id: f.id.value.trim(),
+      name: f.name.value.trim(),
+      hostname: f.hostname.value.trim(),
+      backend: f.backend.value,
+      address: f.address.value.trim(),
+      tailscale_address: f.tailscale_address.value.trim(),
+      port: parseInt(f.port.value, 10),
+      api_path: f.api_path.value.trim() || '/v1',
+      hardware: f.hardware.value.trim(),
+      tags: f.tags.value.split(',').map(s => s.trim()).filter(Boolean),
+      auth_mode: f.auth_mode.value,
+      api_key_env: f.api_key_env.value.trim(),
+      loopback_host: f.loopback_host.value.trim(),
+      disable_loopback: f.disable_loopback.checked,
+      enabled: f.enabled.checked,
+    });
+    try {
+      if (state.editingNodeId) {
+        await api(`/api/v1/nodes/${encodeURIComponent(state.editingNodeId)}`, { method: 'PUT', body: JSON.stringify(payload) });
+        toast(`Updated node ${payload.id}`);
+      } else {
+        await api('/api/v1/nodes', { method: 'POST', body: JSON.stringify(payload) });
+        toast(`Created node ${payload.id}`);
+      }
+      $('dlg-node').close();
+      await refreshAll();
+    } catch (e) {
+      toast(e.message, 'err');
+    }
+  });
+
+  $('form-role').addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const f = ev.target;
+    const existing = state.editingRoleId ? state.roles.find(x => x.role.id === state.editingRoleId)?.role : null;
+    const caps = Object.assign({}, (existing && existing.capabilities) || {}, {
+      context_window: parseInt(f.context_window.value, 10) || 0,
+      max_tokens: parseInt(f.max_tokens.value, 10) || 0,
+      supports_tools: f.supports_tools.checked,
+      reasoning: f.reasoning.checked,
+    });
+    const payload = Object.assign({}, existing || {}, {
+      id: f.id.value.trim(),
+      name: f.name.value.trim(),
+      node_id: f.node_id.value,
+      provider_name: f.provider_name.value.trim(),
+      model_id: f.model_id.value.trim(),
+      fallback_node_ids: f.fallback_node_ids.value.split(',').map(s => s.trim()).filter(Boolean),
+      capabilities: caps,
+      enabled: f.enabled.checked,
+    });
+    try {
+      if (state.editingRoleId) {
+        await api(`/api/v1/roles/${encodeURIComponent(state.editingRoleId)}`, { method: 'PUT', body: JSON.stringify(payload) });
+        toast(`Updated role ${payload.id}`);
+      } else {
+        await api('/api/v1/roles', { method: 'POST', body: JSON.stringify(payload) });
+        toast(`Created role ${payload.id}`);
+      }
+      $('dlg-role').close();
+      await refreshAll();
+    } catch (e) {
+      toast(e.message, 'err');
+    }
+  });
+
+  // Tabs
+  document.querySelectorAll('.tab').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
+      document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+      btn.classList.add('active');
+      $('panel-' + btn.dataset.tab).classList.add('active');
+      if (btn.dataset.tab === 'exports') refreshExports();
+    });
+  });
+
+  // Controls
+  $('btn-add-node').addEventListener('click', () => openNodeModal(null));
+  $('btn-add-role').addEventListener('click', () => {
+    if (state.nodes.length === 0) { toast('Add at least one node first', 'err'); return; }
+    openRoleModal(null);
+  });
+  $('btn-probe').addEventListener('click', async () => {
+    const b = $('btn-probe');
+    b.disabled = true;
+    try {
+      await api('/api/v1/probe', { method: 'POST' });
+      toast('Cluster probe completed');
+      await refreshAll();
+    } catch (e) {
+      toast(e.message, 'err');
+    } finally {
+      b.disabled = false;
+    }
+  });
+  $('btn-token').addEventListener('click', () => {
+    $('token-input').value = getToken();
+    $('dlg-token').showModal();
+  });
+  $('form-token').addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    setToken($('token-input').value.trim());
+    $('dlg-token').close();
+    toast('API token saved to sessionStorage');
+    refreshAll();
+  });
+  $('btn-clear-token').addEventListener('click', () => {
+    setToken('');
+    $('token-input').value = '';
+    $('dlg-token').close();
+    toast('API token cleared');
+  });
+  $('btn-refresh-exports').addEventListener('click', refreshExports);
+  $('btn-copy-omp').addEventListener('click', async () => {
+    await navigator.clipboard.writeText($('preview-omp').textContent);
+    toast('Copied OMP YAML');
+  });
+  $('btn-copy-json').addEventListener('click', async () => {
+    await navigator.clipboard.writeText($('preview-json').textContent);
+    toast('Copied JSON SDK manifest');
+  });
+  $('caller-host').addEventListener('change', refreshAll);
+  $('transport-mode').addEventListener('change', refreshAll);
+
+  function resetTimer() {
+    clearInterval(state.timer);
+    if ($('auto-refresh').checked) {
+      state.timer = setInterval(refreshAll, 10000);
+    }
+  }
+  $('auto-refresh').addEventListener('change', resetTimer);
+
+  updateTokenBtn();
+  refreshAll();
+  resetTimer();
+})();
+</script>
+</body>
+</html>

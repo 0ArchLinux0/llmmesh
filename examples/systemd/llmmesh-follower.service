@@ -1,0 +1,40 @@
+[Unit]
+Description=llmmesh Read-Only Follower Control Plane (Level 2 HA)
+Documentation=https://github.com/your-org/llmmesh
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=llmmesh
+Group=llmmesh
+
+# Store secrets (LLMMESH_API_TOKEN, LLMMESH_FOLLOW_TOKEN) in /etc/llmmesh/env with chmod 0600
+EnvironmentFile=-/etc/llmmesh/env
+Environment=LLMMESH_DATA_DIR=/var/lib/llmmesh-follower
+Environment=LLMMESH_LISTEN=0.0.0.0:8480
+Environment=LLMMESH_PROBE_INTERVAL=15s
+Environment=LLMMESH_FOLLOW_PRIMARY=http://192.0.2.10:8480
+Environment=LLMMESH_FOLLOW_INTERVAL=30s
+Environment=LLMMESH_ENABLE_MODE_CONTROL=false
+
+# --follow automatically enforces --read-only (HTTP 405 on state mutations)
+ExecStart=/usr/local/bin/llmmesh serve
+Restart=on-failure
+RestartSec=3s
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/llmmesh-follower
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryMax=64M
+
+[Install]
+WantedBy=multi-user.target

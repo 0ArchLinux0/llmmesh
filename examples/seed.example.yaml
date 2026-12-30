@@ -1,0 +1,172 @@
+# Generic 3-node local LLM cluster seed (macOS Apple Silicon + Linux GPU nodes)
+# Import with: llmmesh import-seed examples/seed.example.yaml
+# Addresses below use RFC 5737 documentation ranges (192.0.2.0/24) and RFC 6598 placeholders.
+version: 1
+
+nodes:
+  - id: mac-studio-01
+    name: Mac Studio (Apple Silicon)
+    hostname: mac-studio-01
+    host_aliases:
+      - mac-studio-01.local
+    scheme: http
+    address: 192.0.2.10
+    tailscale_address: 100.64.0.10
+    port: 8080
+    api_path: /v1
+    # Optional loopback override when a local server binds to a specific loopback IP
+    # (defaults to 127.0.0.1 when omitted and disable_loopback is false).
+    # loopback_host: 127.0.0.1
+    disable_loopback: false
+    backend: omlx
+    auth_mode: none
+    hardware: Apple Silicon 128GB Unified Memory
+    tags:
+      - macos
+      - apple-silicon
+      - coding
+    capabilities:
+      context_window: 131072
+      max_tokens: 16384
+      supports_tools: true
+      input:
+        - text
+    enabled: true
+    notes: High-memory Apple Silicon node running oMLX for long-context coding models.
+
+  - id: gpu-worker-01
+    name: Linux Dual-GPU Worker
+    hostname: gpu-worker-01
+    scheme: http
+    address: 192.0.2.20
+    tailscale_address: 100.64.0.20
+    port: 8000
+    api_path: /v1
+    backend: vllm
+    auth_mode: none
+    hardware: 2x 24GB Workstation GPUs
+    tags:
+      - linux
+      - cuda
+      - reasoning
+    capabilities:
+      context_window: 65536
+      max_tokens: 16384
+      reasoning: true
+      supports_tools: true
+      input:
+        - text
+    enabled: true
+    # Opt-in allowlisted SSH systemd mode control (disabled globally unless
+    # LLMMESH_ENABLE_MODE_CONTROL=true is set on the llmmesh server).
+    mode_control:
+      enabled: false
+      ssh_user: llmops
+      ssh_port: 22
+      strict_host_key: yes
+      use_sudo: true
+      allowed_units:
+        - vllm-reasoning.service
+        - vllm-vision.service
+      modes:
+        reasoning:
+          description: Run dense reasoning model on both GPUs
+          stop_units:
+            - vllm-vision.service
+          start_units:
+            - vllm-reasoning.service
+        vision:
+          description: Switch GPUs to multimodal vision-language serving
+          stop_units:
+            - vllm-reasoning.service
+          start_units:
+            - vllm-vision.service
+        idle:
+          description: Unload GPU inference services to free VRAM
+          stop_units:
+            - vllm-reasoning.service
+            - vllm-vision.service
+    notes: Dedicated Linux inference box serving vLLM.
+
+  - id: linux-workstation-01
+    name: Linux Workstation (llama.cpp)
+    hostname: linux-workstation-01
+    scheme: http
+    address: 192.0.2.30
+    tailscale_address: 100.64.0.30
+    port: 8081
+    api_path: /v1
+    # Set disable_loopback: true for workers bound exclusively to a Tailscale or LAN
+    # interface (e.g., --host 100.64.0.30) where 127.0.0.1 would return connection refused.
+    disable_loopback: true
+    backend: llamacpp
+    auth_mode: none
+    hardware: 1x 24GB GPU + 64GB RAM
+    tags:
+      - linux
+      - fast-local
+    capabilities:
+      context_window: 32768
+      max_tokens: 8192
+      supports_tools: true
+      input:
+        - text
+    enabled: true
+    notes: Low-latency llama.cpp server for fast local completions and helper agents.
+
+roles:
+  - id: primary-coder
+    name: Primary Coder
+    description: High-context coding assistant served from Apple Silicon
+    node_id: mac-studio-01
+    fallback_node_ids:
+      - linux-workstation-01
+    model_id: mlx-community/Qwen3-Coder-30B-4bit
+    provider_name: llmmesh-coder
+    api: openai-completions
+    priority: 10
+    capabilities:
+      context_window: 131072
+      max_tokens: 16384
+      reasoning: false
+      supports_tools: true
+      input:
+        - text
+    enabled: true
+
+  - id: deep-reasoner
+    name: Deep Reasoner
+    description: High-throughput reasoning model on Linux dual-GPU vLLM
+    node_id: gpu-worker-01
+    fallback_node_ids:
+      - mac-studio-01
+    model_id: deepseek-r1-distill-70b
+    provider_name: llmmesh-reasoner
+    api: openai-completions
+    priority: 20
+    capabilities:
+      context_window: 65536
+      max_tokens: 16384
+      reasoning: true
+      supports_tools: true
+      input:
+        - text
+      compat:
+        supportsReasoningEffort: true
+    enabled: true
+
+  - id: fast-local
+    name: Fast Local Utility
+    description: Low-latency llama.cpp worker for summaries and autocomplete
+    node_id: linux-workstation-01
+    provider_name: llmmesh-fast
+    api: openai-completions
+    priority: 30
+    capabilities:
+      context_window: 32768
+      max_tokens: 8192
+      reasoning: false
+      supports_tools: true
+      input:
+        - text
+    enabled: true

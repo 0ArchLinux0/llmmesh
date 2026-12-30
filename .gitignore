@@ -1,0 +1,21 @@
+# Build outputs
+/bin/
+/dist/
+/llmmesh
+*.exe
+*.out
+coverage.txt
+
+# Runtime state, local seeds & secrets (never track personal IPs or state.json)
+state.json
+.state-*.tmp
+seed.local.yaml
+*.local.yaml
+.env
+.env.*
+
+# Editor / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
