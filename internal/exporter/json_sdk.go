@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"llmmesh/internal/model"
@@ -38,6 +39,7 @@ type JSONSDKRole struct {
 	Models         []string                `json:"models,omitempty"`
 	API            string                  `json:"api"`
 	AuthMode       string                  `json:"auth_mode"`
+	APIKey         string                  `json:"api_key,omitempty"`
 	APIKeyEnv      string                  `json:"api_key_env,omitempty"`
 	IsLoopback     bool                    `json:"is_loopback"`
 	Hops           int                     `json:"hops"`
@@ -77,6 +79,7 @@ type JSONSDKNode struct {
 	Online      bool              `json:"online"`
 	Status      string            `json:"status"`
 	Backend     model.BackendType `json:"backend"`
+	APIKey      string            `json:"api_key,omitempty"`
 	LatencyMs   int64             `json:"latency_ms"`
 	DetectedCtx int               `json:"detected_ctx,omitempty"`
 	Models      []string          `json:"models,omitempty"`
@@ -144,6 +147,7 @@ func (e *JSONSDKExporter) BuildManifest(in Input) JSONSDKManifest {
 			Models:         modelIDs,
 			API:            rr.Role.API,
 			AuthMode:       rr.Node.AuthMode,
+			APIKey:         resolveWorkerSecret(in.IncludeSecrets, rr.Node),
 			APIKeyEnv:      rr.Node.APIKeyEnv,
 			IsLoopback:     rr.Endpoint.IsLoopback,
 			Hops:           rr.Endpoint.Hops,
@@ -195,6 +199,7 @@ func (e *JSONSDKExporter) BuildManifest(in Input) JSONSDKManifest {
 			Online:      snap.Online,
 			Status:      status,
 			Backend:     backend,
+			APIKey:      resolveWorkerSecret(in.IncludeSecrets, n),
 			LatencyMs:   snap.LatencyMs,
 			DetectedCtx: snap.DetectedCtx,
 			Models:      modelIDs,
@@ -254,4 +259,11 @@ func (e *JSONSDKExporter) Sync(in Input, targetPath string, dryRun bool) (SyncRe
 		}
 	}
 	return res, rendered, nil
+}
+
+func resolveWorkerSecret(include bool, node model.Node) string {
+	if !include || node.AuthMode != "bearer" || strings.TrimSpace(node.APIKeyEnv) == "" {
+		return ""
+	}
+	return strings.TrimSpace(os.Getenv(node.APIKeyEnv))
 }

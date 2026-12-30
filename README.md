@@ -42,7 +42,29 @@ An ultra-lightweight, **zero-proxy Control Plane** for local multi-node LLM clus
 
 ---
 
-## Quickstart
+## Quickstart (3 Commands: `init` → `join` → `connect`)
+
+Build or download the single static `llmmesh` binary (`CGO_ENABLED=0`), then:
+
+```bash
+# 1. Bootstrap a Primary control plane (auto-detects Tailscale/LAN IP, writes 0600 credentials.env, scans local LLMs)
+llmmesh init --install-service
+
+# 2. On another machine, join as a read-only Follower or register a local Worker
+#    (get the copy-ready command anytime with: llmmesh invite --env-safe)
+LLMMESH_INVITE="llmmesh_inv1_..." llmmesh join --mode follower --install-service
+LLMMESH_INVITE="llmmesh_inv1_..." llmmesh join --mode worker
+
+# 3. Connect Oh My Pi (uses the embedded extension — no repo clone needed) & verify cluster health
+llmmesh connect omp
+llmmesh doctor
+```
+
+> Preview service files without writing to disk or calling `systemctl`/`launchctl` by adding `--dry-run`.
+
+---
+
+## Manual Build & Setup
 
 ### 1. Build from source
 
@@ -184,7 +206,12 @@ Instead of running a background sync daemon, install [`integrations/omp-extensio
 
 | Command | Description | Key Flags |
 |---|---|---|
-| `llmmesh serve` | Run REST API, embedded UI, background prober, and optional Follower mirror | `--listen`, `--data-dir`, `--probe-interval`, `--probe-timeout`, `--api-token`, `--require-auth-read`, `--enable-mode-control`, `--read-only`, `--follow`, `--follow-interval`, `--follow-token`, `--hostname` / `--host` |
+| `llmmesh init` | Bootstrap Primary: detect IP, generate `0600` `credentials.env`, scan local LLM ports, optional user-level service | `--bind`, `--port`, `--data-dir`, `--config-dir`, `--scan`, `--extra-ports`, `--token`, `--install-service`, `--system`, `--dry-run`, `--force` |
+| `llmmesh invite` | Print compact `llmmesh_inv1_...` invite token and copy-ready Follower/Worker join commands | `--config-dir`, `--primary`, `--token`, `--env-safe` |
+| `llmmesh join [invite]` | Onboard as read-only Follower or register a local Worker node on Primary | `--mode (follower\|worker)`, `--invite-file`, `--primary`, `--token`, `--bind`, `--port`, `--worker-port`, `--node-id`, `--role`, `--backend`, `--api-key-env`, `--install-service`, `--dry-run` |
+| `llmmesh connect <target>` | Install embedded OMP extension or emit `env`/`python`/`curl` zero-proxy snippets | `omp\|env\|python\|curl`, `--server`, `--token`, `--config-dir`, `--transport`, `--shell`, `--omp-dir`, `--dry-run` |
+| `llmmesh doctor` | Verify `0600` credentials, server reachability/auth, node contexts, and OMP extension health | `--server`, `--token`, `--config-dir`, `--omp-dir` |
+| `llmmesh serve` | Run REST API, embedded UI, background prober, and optional Follower mirror | `--listen`, `--data-dir`, `--probe-interval`, `--probe-timeout`, `--api-token`, `--require-auth-read`, `--allow-secret-export`, `--enable-mode-control`, `--read-only`, `--follow`, `--follow-interval`, `--follow-token`, `--hostname` / `--host` |
 | `llmmesh sync` | Generate/merge host-aware OMP YAML or JSON SDK manifest (multi-server failover) | `--target (omp\|json)`, `--output`, `--server url1,url2`, `--token`, `--hostname` / `--host`, `--transport (auto\|lan\|tailscale)`, `--dry-run` |
 | `llmmesh import-seed` | Atomically import nodes & roles from YAML/JSON seed | `--file`, `--data-dir`, `--replace`, `--server`, `--token` |
 | `llmmesh probe` | One-shot concurrent probe of all nodes or a single node (multi-server failover) | `--node`, `--timeout`, `--hostname` / `--host`, `--transport`, `--json`, `--server url1,url2` |
@@ -219,7 +246,7 @@ Instead of running a background sync daemon, install [`integrations/omp-extensio
 
 1. **Constant-Time Bearer Authentication:** When `LLMMESH_API_TOKEN` (or `--api-token`) is set, all mutating endpoints (`POST`, `PUT`, `DELETE`) require `Authorization: Bearer <token>` validated with `crypto/subtle.ConstantTimeCompare`. Set `LLMMESH_AUTH_READ=true` (or `--require-auth-read`) to protect read APIs as well.
 2. **Secure-by-Default Binding:** `llmmesh serve` binds to `127.0.0.1:8480` by default and logs an explicit warning if exposed on a non-loopback address without an API token.
-3. **No Plaintext LLM Secrets in `state.json`:** Nodes configured with `auth_mode: bearer` store only an environment variable name (`api_key_env`), never raw API keys. `state.json` is written with `0600` permissions inside a `0700` data directory.
+3. **No Plaintext LLM Secrets in `state.json` (Opt-In Export Guard):** Nodes configured with `auth_mode: bearer` store only an environment variable name (`api_key_env`), never raw API keys. `state.json` is written with `0600` permissions inside a `0700` data directory. Default `/api/v1/export/json` never emits worker secrets; resolved `api_key` values are included **only** when `--allow-secret-export` (`LLMMESH_ALLOW_SECRET_EXPORT=true`) is enabled **and** `LLMMESH_API_TOKEN` is set **and** valid Bearer auth is provided with `?include_secrets=1` (returning `403` when disabled or `401` when unauthorized).
 4. **Opt-In Allowlisted SSH Mode Control:**
    - **Double-locked off by default:** Requires BOTH server-level `LLMMESH_ENABLE_MODE_CONTROL=true` AND per-node `mode_control.enabled: true`.
    - **Zero shell interpolation:** Commands are executed directly via `os/exec.CommandContext("ssh", ...)` with `BatchMode=yes`, `StrictHostKeyChecking=yes` (default), `--` option termination, and `systemctl stop/start -- <units>`.

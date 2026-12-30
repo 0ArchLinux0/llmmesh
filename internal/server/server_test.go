@@ -20,6 +20,7 @@ import (
 	"llmmesh/internal/model"
 	"llmmesh/internal/prober"
 	"llmmesh/internal/store"
+	"llmmesh/internal/web"
 )
 
 type fakeRunner struct {
@@ -597,5 +598,125 @@ func TestSingleflightProbeCoalescing(t *testing.T) {
 
 	if got := hits.Load(); got != 1 {
 		t.Fatalf("expected 1 coalesced worker probe burst for %d concurrent requests, got %d", concurrent, got)
+	}
+}
+
+func TestAllowSecretExportGuard(t *testing.T) {
+	const (
+		apiTok    = "ctrl-plane-secret-token"
+		workerKey = "sk-worker-live-secret-999"
+	)
+	t.Setenv("TEST_WORKER_API_KEY", workerKey)
+
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	if _, err := st.CreateNode(model.Node{
+		ID:        "auth-node",
+		Hostname:  "auth-host",
+		Address:   "192.0.2.50",
+		Port:      8000,
+		AuthMode:  "bearer",
+		APIKeyEnv: "TEST_WORKER_API_KEY",
+		Enabled:   true,
+	}); err != nil {
+		t.Fatalf("CreateNode: %v", err)
+	}
+	if _, err := st.CreateRole(model.Role{
+		ID:      "secure-role",
+		NodeID:  "auth-node",
+		ModelID: "secure-model",
+		Enabled: true,
+	}); err != nil {
+		t.Fatalf("CreateRole: %v", err)
+	}
+
+	// 1. Default (AllowSecretExport=false): regular export never contains secret; ?include_secrets=1 -> 403.
+	srvDisabled := New(st, nil, nil, Config{Hostname: "ctrl", APIToken: apiTok, AllowSecretExport: false})
+	tsDisabled := httptest.NewServer(srvDisabled.Handler())
+	defer tsDisabled.Close()
+
+	resp, err := http.Get(tsDisabled.URL + "/api/v1/export/json")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("default export/json expected 200, got %v %v", resp, err)
+	}
+	var buf bytes.Buffer
+	_, _ = buf.ReadFrom(resp.Body)
+	_ = resp.Body.Close()
+	if strings.Contains(buf.String(), workerKey) {
+		t.Fatalf("default export/json must NEVER expose worker secret")
+	}
+
+	req, _ := http.NewRequest(http.MethodGet, tsDisabled.URL+"/api/v1/export/json?include_secrets=1", nil)
+	req.Header.Set("Authorization", "Bearer "+apiTok)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 when allow-secret-export is disabled, got %v %v", resp, err)
+	}
+	_ = resp.Body.Close()
+
+	// 2. Enabled without APIToken -> 403 Forbidden.
+	srvNoTok := New(st, nil, nil, Config{Hostname: "ctrl", AllowSecretExport: true})
+	tsNoTok := httptest.NewServer(srvNoTok.Handler())
+	defer tsNoTok.Close()
+	resp, err = http.Get(tsNoTok.URL + "/api/v1/export/json?include_secrets=1")
+	if err != nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 when allow-secret-export enabled without API token, got %v %v", resp, err)
+	}
+	_ = resp.Body.Close()
+
+	// 3. Enabled with APIToken: unauthenticated -> 401; wrong token -> 401; valid token -> 200 with api_key & no-store.
+	srvEnabled := New(st, nil, nil, Config{Hostname: "ctrl", APIToken: apiTok, AllowSecretExport: true})
+	tsEnabled := httptest.NewServer(srvEnabled.Handler())
+	defer tsEnabled.Close()
+
+	resp, err = http.Get(tsEnabled.URL + "/api/v1/export/json?include_secrets=1")
+	if err != nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 unauthenticated include_secrets=1, got %v %v", resp, err)
+	}
+	_ = resp.Body.Close()
+
+	reqBad, _ := http.NewRequest(http.MethodGet, tsEnabled.URL+"/api/v1/export/json?include_secrets=1", nil)
+	reqBad.Header.Set("Authorization", "Bearer wrong")
+	resp, err = http.DefaultClient.Do(reqBad)
+	if err != nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 wrong token include_secrets=1, got %v %v", resp, err)
+	}
+	_ = resp.Body.Close()
+
+	reqOK, _ := http.NewRequest(http.MethodGet, tsEnabled.URL+"/api/v1/export/json?include_secrets=1", nil)
+	reqOK.Header.Set("Authorization", "Bearer "+apiTok)
+	resp, err = http.DefaultClient.Do(reqOK)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 authorized include_secrets=1, got %v %v", resp, err)
+	}
+	if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("expected Cache-Control: no-store, got %q", cc)
+	}
+	var manifest exporter.JSONSDKManifest
+	if err := json.NewDecoder(resp.Body).Decode(&manifest); err != nil {
+		t.Fatalf("decode manifest: %v", err)
+	}
+	_ = resp.Body.Close()
+	if manifest.Roles["secure-role"].APIKey != workerKey {
+		t.Fatalf("expected resolved role api_key %q, got %q", workerKey, manifest.Roles["secure-role"].APIKey)
+	}
+	if manifest.Nodes["auth-node"].APIKey != workerKey {
+		t.Fatalf("expected resolved node api_key %q, got %q", workerKey, manifest.Nodes["auth-node"].APIKey)
+	}
+}
+
+func TestEmbeddedUIOfflineAndBadges(t *testing.T) {
+	html := string(web.IndexHTML)
+	for _, must := range []string{"1-HOP TAILSCALE", "1-HOP LAN", "Copy Direct", "Connect &amp; Join", "llmmesh doctor"} {
+		if !strings.Contains(html, must) {
+			t.Fatalf("embedded UI missing %q", must)
+		}
+	}
+	for _, forbidden := range []string{"https://", "http://cdn", "googleapis.com", "unpkg.com", "jsdelivr.net"} {
+		if strings.Contains(html, forbidden) {
+			t.Fatalf("embedded UI must remain 100%% offline, found %q", forbidden)
+		}
 	}
 }

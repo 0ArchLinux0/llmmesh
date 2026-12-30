@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"flag"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -86,5 +87,23 @@ func TestCLIMultiServerFailover(t *testing.T) {
 	}
 	if !strings.Contains(warnBuf.String(), "failing over to next server") {
 		t.Fatalf("expected probe failover warning on stderr, got %q", warnBuf.String())
+	}
+}
+
+func TestReorderFlagArgs(t *testing.T) {
+	fs := flag.NewFlagSet("join", flag.ContinueOnError)
+	mode := fs.String("mode", "follower", "")
+	dryRun := fs.Bool("dry-run", false, "")
+	port := fs.Int("port", 8480, "")
+
+	reordered := reorderFlagArgs(fs, []string{"llmmesh_inv1_abc", "--mode", "worker", "--dry-run", "--port", "18481"})
+	if err := fs.Parse(reordered); err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+	if fs.NArg() != 1 || fs.Arg(0) != "llmmesh_inv1_abc" {
+		t.Fatalf("unexpected positional args: %v", fs.Args())
+	}
+	if *mode != "worker" || !*dryRun || *port != 18481 {
+		t.Fatalf("unexpected parsed flags: mode=%s dryRun=%v port=%d", *mode, *dryRun, *port)
 	}
 }

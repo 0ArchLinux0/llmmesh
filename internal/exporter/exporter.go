@@ -71,6 +71,7 @@ type Input struct {
 	CallerHostname  string
 	Transport       model.TransportMode
 	DisableLoopback bool
+	IncludeSecrets  bool
 	Nodes           []model.Node
 	Roles           []model.Role
 	Snapshots       map[string]model.ProbeSnapshot

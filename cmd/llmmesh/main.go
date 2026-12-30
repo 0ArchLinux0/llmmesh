@@ -28,11 +28,12 @@ import (
 	"llmmesh/internal/model"
 	"llmmesh/internal/prober"
 	"llmmesh/internal/server"
+	"llmmesh/internal/setup"
 	"llmmesh/internal/store"
 )
 
 var (
-	version = "0.1.0"
+	version = "0.2.0"
 	commit  = "dev"
 	date    = "unknown"
 )
@@ -48,6 +49,16 @@ func main() {
 
 	var err error
 	switch subcmd {
+	case "init":
+		err = runInit(args)
+	case "invite":
+		err = runInvite(args)
+	case "join":
+		err = runJoin(args)
+	case "connect":
+		err = runConnect(args)
+	case "doctor":
+		err = runDoctor(args)
 	case "serve":
 		err = runServe(args)
 	case "sync":
@@ -82,6 +93,11 @@ Usage:
   llmmesh <command> [flags]
 
 Commands:
+  init         Bootstrap a Primary node (auto-detect IP, generate 0600 credentials, scan local LLMs)
+  invite       Print a compact invite token and copy-ready join commands
+  join         Join an existing Primary as a read-only Follower or register a local Worker node
+  connect      Install embedded OMP extension or print env/python/curl client snippets
+  doctor       Check credentials, reachability, auth, nodes, and OMP extension health
   serve        Start the HTTP REST API, offline web dashboard, and background prober
   sync         Generate or merge host-aware client configs (Oh My Pi models.yml or JSON SDK)
   import-seed  Import nodes and roles from a YAML/JSON seed file into state.json (or remote server)
@@ -92,6 +108,193 @@ Run "llmmesh <command> -h" for command-specific flags.
 `)
 }
 
+func runInit(args []string) error {
+	fs := flag.NewFlagSet("init", flag.ContinueOnError)
+	bind := fs.String("bind", "auto", "Bind mode: auto, tailscale, lan, loopback, or explicit IP")
+	unsafeBindAll := fs.Bool("unsafe-bind-all", false, "Allow binding 0.0.0.0 / :: explicitly")
+	port := fs.Int("port", 8480, "HTTP listen port")
+	dataDir := fs.String("data-dir", "", "Data directory for state.json")
+	configDir := fs.String("config-dir", "", "Config directory for credentials.env (default: ~/.config/llmmesh)")
+	scan := fs.Bool("scan", true, "Scan common local LLM ports and persist discovered nodes")
+	extraPorts := fs.String("extra-ports", "", "Comma-separated extra local ports to scan")
+	token := fs.String("token", "", "Explicit API Bearer token (auto-generates 48-hex if omitted)")
+	installService := fs.Bool("install-service", false, "Install user-level systemd/launchd service")
+	systemService := fs.Bool("system", false, "Install system-level service instead of user-level")
+	dryRun := fs.Bool("dry-run", false, "Render service/plan without writing service files or invoking systemctl/launchctl")
+	force := fs.Bool("force", false, "Rotate existing API token in credentials.env")
+	hostname := fs.String("hostname", defaultHostname(), "Override local hostname")
+	if err := fs.Parse(reorderFlagArgs(fs, args)); err != nil {
+		return err
+	}
+	return setup.RunInit(context.Background(), setup.InitOptions{
+		Bind:           *bind,
+		UnsafeBindAll:  *unsafeBindAll,
+		Port:           *port,
+		DataDir:        *dataDir,
+		ConfigDir:      *configDir,
+		Scan:           *scan,
+		ExtraPorts:     *extraPorts,
+		Token:          *token,
+		InstallService: *installService,
+		System:         *systemService,
+		DryRun:         *dryRun,
+		Force:          *force,
+		Hostname:       *hostname,
+	}, os.Stdout, os.Stderr)
+}
+
+func runInvite(args []string) error {
+	fs := flag.NewFlagSet("invite", flag.ContinueOnError)
+	configDir := fs.String("config-dir", "", "Config directory containing credentials.env")
+	primary := fs.String("primary", "", "Override Primary URL")
+	token := fs.String("token", "", "Override Bearer API token")
+	envSafe := fs.Bool("env-safe", false, "Only print LLMMESH_INVITE env-safe commands")
+	if err := fs.Parse(reorderFlagArgs(fs, args)); err != nil {
+		return err
+	}
+	return setup.RunInvite(setup.InviteOptions{
+		ConfigDir: *configDir,
+		Primary:   *primary,
+		Token:     *token,
+		EnvSafe:   *envSafe,
+	}, os.Stdout)
+}
+
+func runJoin(args []string) error {
+	fs := flag.NewFlagSet("join", flag.ContinueOnError)
+	mode := fs.String("mode", "follower", "Join mode: follower or worker")
+	configDir := fs.String("config-dir", "", "Config directory for credentials.env / follower.env")
+	dataDir := fs.String("data-dir", "", "Data directory for state.json (follower mode)")
+	bind := fs.String("bind", "auto", "Bind mode: auto, tailscale, lan, loopback, or explicit IP")
+	unsafeBindAll := fs.Bool("unsafe-bind-all", false, "Allow binding 0.0.0.0 / :: explicitly")
+	port := fs.Int("port", 8480, "Follower HTTP listen port")
+	workerPort := fs.Int("worker-port", 0, "Local LLM worker port (auto-scanned if omitted)")
+	nodeID := fs.String("node-id", "", "Node ID when registering a worker")
+	role := fs.String("role", "", "Optional role ID to bind to the registered worker")
+	backend := fs.String("backend", "auto", "Worker backend hint: auto|llamacpp|omlx|vllm|ollama|openai")
+	apiKeyEnv := fs.String("api-key-env", "", "Worker API key env var name (sets auth_mode=bearer)")
+	inviteFile := fs.String("invite-file", "", "Read invite token from file instead of CLI argument")
+	primary := fs.String("primary", "", "Explicit Primary URL (alternative to invite token)")
+	token := fs.String("token", "", "Explicit Bearer API token when using --primary")
+	installService := fs.Bool("install-service", false, "Install user-level Follower systemd/launchd service")
+	systemService := fs.Bool("system", false, "Install system-level service instead of user-level")
+	dryRun := fs.Bool("dry-run", false, "Preview service unit or worker payload without applying changes")
+	hostname := fs.String("hostname", defaultHostname(), "Override local hostname")
+	if err := fs.Parse(reorderFlagArgs(fs, args)); err != nil {
+		return err
+	}
+	inviteArg := ""
+	if fs.NArg() > 0 {
+		inviteArg = fs.Arg(0)
+	}
+	return setup.RunJoin(context.Background(), setup.JoinOptions{
+		InviteArg:      inviteArg,
+		InviteEnv:      os.Getenv("LLMMESH_INVITE"),
+		InviteFile:     *inviteFile,
+		Primary:        *primary,
+		Token:          *token,
+		Mode:           *mode,
+		ConfigDir:      *configDir,
+		DataDir:        *dataDir,
+		Bind:           *bind,
+		UnsafeBindAll:  *unsafeBindAll,
+		Port:           *port,
+		WorkerPort:     *workerPort,
+		NodeID:         *nodeID,
+		Role:           *role,
+		Backend:        *backend,
+		APIKeyEnv:      *apiKeyEnv,
+		InstallService: *installService,
+		System:         *systemService,
+		DryRun:         *dryRun,
+		Hostname:       *hostname,
+	}, os.Stdout, os.Stderr)
+}
+
+func runConnect(args []string) error {
+	fs := flag.NewFlagSet("connect", flag.ContinueOnError)
+	serverURL := fs.String("server", "", "Comma-separated llmmesh server URLs (defaults to credentials.env)")
+	token := fs.String("token", "", "Bearer API token (defaults to credentials.env)")
+	configDir := fs.String("config-dir", "", "Config directory for credentials.env and omp-extension.json")
+	transport := fs.String("transport", "auto", "Transport preference: tailscale, lan, or auto")
+	shell := fs.String("shell", "bash", "Shell syntax for env target: bash, zsh, or fish")
+	ompDir := fs.String("omp-dir", "", "Override OMP agent directory (writes only to this directory)")
+	dryRun := fs.Bool("dry-run", false, "Print planned paths and token-masked JSON without modifying disk")
+	if err := fs.Parse(reorderFlagArgs(fs, args)); err != nil {
+		return err
+	}
+	target := ""
+	if fs.NArg() > 0 {
+		target = fs.Arg(0)
+	}
+	return setup.RunConnect(setup.ConnectOptions{
+		Target:    target,
+		Server:    *serverURL,
+		Token:     *token,
+		ConfigDir: *configDir,
+		Transport: *transport,
+		Shell:     *shell,
+		OMPDir:    *ompDir,
+		DryRun:    *dryRun,
+	}, os.Stdout, os.Stderr)
+}
+
+func runDoctor(args []string) error {
+	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
+	serverURL := fs.String("server", "", "Comma-separated llmmesh server URLs (defaults to credentials.env)")
+	token := fs.String("token", "", "Bearer API token (defaults to credentials.env)")
+	configDir := fs.String("config-dir", "", "Config directory containing credentials.env")
+	ompDir := fs.String("omp-dir", "", "Override OMP agent directory to inspect")
+	if err := fs.Parse(reorderFlagArgs(fs, args)); err != nil {
+		return err
+	}
+	return setup.RunDoctor(context.Background(), setup.DoctorOptions{
+		Server:    *serverURL,
+		Token:     *token,
+		ConfigDir: *configDir,
+		OMPDir:    *ompDir,
+	}, os.Stdout)
+}
+
+type boolFlag interface {
+	IsBoolFlag() bool
+}
+
+// reorderFlagArgs moves flag tokens ahead of positional arguments so commands like
+// `llmmesh join <invite> --mode follower` and `llmmesh connect omp --omp-dir /tmp/x`
+// parse identically regardless of argument ordering.
+func reorderFlagArgs(fs *flag.FlagSet, args []string) []string {
+	var flags, positionals []string
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			positionals = append(positionals, args[i+1:]...)
+			break
+		}
+		if strings.HasPrefix(arg, "-") && len(arg) > 1 {
+			flags = append(flags, arg)
+			if strings.Contains(arg, "=") {
+				continue
+			}
+			name := strings.TrimLeft(arg, "-")
+			f := fs.Lookup(name)
+			if f == nil {
+				continue
+			}
+			if bf, ok := f.Value.(boolFlag); ok && bf.IsBoolFlag() {
+				continue
+			}
+			if i+1 < len(args) {
+				i++
+				flags = append(flags, args[i])
+			}
+			continue
+		}
+		positionals = append(positionals, arg)
+	}
+	return append(flags, positionals...)
+}
+
 func runServe(args []string) error {
 	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
 	listen := fs.String("listen", envOr("LLMMESH_LISTEN", "127.0.0.1:8480"), "HTTP listen address (env: LLMMESH_LISTEN)")
@@ -100,6 +303,7 @@ func runServe(args []string) error {
 	probeTimeout := fs.Duration("probe-timeout", envDuration("LLMMESH_PROBE_TIMEOUT", 2500*time.Millisecond), "Per-node HTTP probe timeout (capped at 2.5s)")
 	apiToken := fs.String("api-token", os.Getenv("LLMMESH_API_TOKEN"), "Bearer token protecting mutating endpoints (env: LLMMESH_API_TOKEN)")
 	requireAuthRead := fs.Bool("require-auth-read", envBool("LLMMESH_AUTH_READ"), "Also require Bearer token for GET /api/v1/* endpoints")
+	allowSecretExport := fs.Bool("allow-secret-export", envBool("LLMMESH_ALLOW_SECRET_EXPORT"), "Allow GET /api/v1/export/json?include_secrets=1 with valid Bearer auth (env: LLMMESH_ALLOW_SECRET_EXPORT)")
 	enableMode := fs.Bool("enable-mode-control", envBool("LLMMESH_ENABLE_MODE_CONTROL"), "Enable opt-in allowlisted SSH systemctl mode switching")
 	readOnly := fs.Bool("read-only", envBool("LLMMESH_READ_ONLY"), "Disable state mutations (returns HTTP 405 on writes)")
 	followPrimary := fs.String("follow", os.Getenv("LLMMESH_FOLLOW_PRIMARY"), "Primary llmmesh URL to mirror state from (forces --read-only)")
@@ -128,16 +332,17 @@ func runServe(args []string) error {
 	})
 	modeCtrl := actions.NewController(*enableMode, nil)
 	srv := server.New(st, pr, modeCtrl, server.Config{
-		Version:         version,
-		Hostname:        *hostname,
-		APIToken:        strings.TrimSpace(*apiToken),
-		RequireAuthRead: *requireAuthRead,
-		ProbeInterval:   *probeInterval,
-		ReadOnly:        effectiveReadOnly,
-		FollowPrimary:   strings.TrimSpace(*followPrimary),
-		FollowInterval:  *followInterval,
-		FollowToken:     strings.TrimSpace(*followToken),
-		Logger:          logger,
+		Version:           version,
+		Hostname:          *hostname,
+		APIToken:          strings.TrimSpace(*apiToken),
+		RequireAuthRead:   *requireAuthRead,
+		AllowSecretExport: *allowSecretExport,
+		ProbeInterval:     *probeInterval,
+		ReadOnly:          effectiveReadOnly,
+		FollowPrimary:     strings.TrimSpace(*followPrimary),
+		FollowInterval:    *followInterval,
+		FollowToken:       strings.TrimSpace(*followToken),
+		Logger:            logger,
 	})
 
 	if *apiToken == "" && !isLoopbackListen(*listen) {
@@ -146,6 +351,9 @@ func runServe(args []string) error {
 	}
 	if *enableMode {
 		logger.Warn("opt-in SSH systemctl mode control is ENABLED; only allowlisted units per node are permitted")
+	}
+	if *allowSecretExport {
+		logger.Warn("opt-in worker secret export is ENABLED (?include_secrets=1 requires valid Bearer LLMMESH_API_TOKEN)")
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)

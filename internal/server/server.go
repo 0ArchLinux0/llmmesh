@@ -34,17 +34,18 @@ const (
 
 // Config configures the llmmesh HTTP control plane server.
 type Config struct {
-	Version          string
-	Hostname         string
-	APIToken         string
-	RequireAuthRead  bool
-	ProbeInterval    time.Duration
-	ReadOnly         bool
-	FollowPrimary    string
-	FollowInterval   time.Duration
-	FollowToken      string
-	FollowHTTPClient *http.Client
-	Logger           *slog.Logger
+	Version           string
+	Hostname          string
+	APIToken          string
+	RequireAuthRead   bool
+	AllowSecretExport bool
+	ProbeInterval     time.Duration
+	ReadOnly          bool
+	FollowPrimary     string
+	FollowInterval    time.Duration
+	FollowToken       string
+	FollowHTTPClient  *http.Client
+	Logger            *slog.Logger
 }
 
 // NodeView enriches a static Node with its RAM ProbeSnapshot and host-aware endpoint.
@@ -865,7 +866,29 @@ func (s *Server) handleExportOMP(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleExportJSON(w http.ResponseWriter, r *http.Request) {
-	out, err := s.jsonExp.Export(s.exportInputFromRequest(r))
+	in := s.exportInputFromRequest(r)
+	rawSec := strings.TrimSpace(r.URL.Query().Get("include_secrets"))
+	wantSecrets := rawSec == "1" || strings.EqualFold(rawSec, "true")
+	if wantSecrets {
+		if !s.cfg.AllowSecretExport {
+			writeError(w, http.StatusForbidden, "secret export is disabled (start server with --allow-secret-export)")
+			return
+		}
+		if s.cfg.APIToken == "" {
+			writeError(w, http.StatusForbidden, "secret export requires LLMMESH_API_TOKEN to be configured")
+			return
+		}
+		provided, ok := extractBearerToken(r.Header.Get("Authorization"))
+		if !ok || subtle.ConstantTimeCompare([]byte(provided), []byte(s.cfg.APIToken)) != 1 {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="llmmesh"`)
+			writeError(w, http.StatusUnauthorized, "unauthorized: valid Bearer token required for include_secrets=1")
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		in.IncludeSecrets = true
+	}
+
+	out, err := s.jsonExp.Export(in)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

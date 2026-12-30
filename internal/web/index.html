@@ -385,6 +385,15 @@
         <pre class="code" id="preview-json">Loading...</pre>
       </div>
     </div>
+    <div class="card" style="margin-top:16px;" id="connect-join-panel">
+      <div class="card-top">
+        <div>
+          <div class="card-title">Connect &amp; Join</div>
+          <div class="card-sub">Copy-ready onboarding and client commands (run <code>llmmesh invite</code> on Primary to populate <code>$LLMMESH_INVITE</code>)</div>
+        </div>
+      </div>
+      <div style="display:grid;gap:8px;" id="connect-join-commands"></div>
+    </div>
   </section>
 </main>
 
@@ -644,10 +653,37 @@
     return `<span class="badge ${cls}"><span class="dot"></span>${esc(s.toUpperCase())}</span>`;
   }
 
+  function isTailscaleIP(host) {
+    if (!host) return false;
+    const m = String(host).trim().match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (!m) return false;
+    const a = Number(m[1]), b = Number(m[2]), c = Number(m[3]), d = Number(m[4]);
+    if ([a, b, c, d].some(n => n < 0 || n > 255)) return false;
+    return a === 100 && b >= 64 && b <= 127;
+  }
+
+  function directRemoteURL(n, transportMode) {
+    if (!n) return '';
+    const scheme = n.scheme || 'http';
+    const apiPath = (n.api_path || '/v1').replace(/\/+$/, '');
+    let host = '';
+    if (transportMode === 'tailscale') {
+      host = n.tailscale_address || n.address || '';
+    } else if (transportMode === 'lan') {
+      host = n.address || n.tailscale_address || '';
+    } else {
+      host = n.tailscale_address || n.address || '';
+    }
+    if (!host || host === '127.0.0.1' || host === 'localhost' || host === '::1') return '';
+    const hp = host.includes(':') && !host.startsWith('[') ? `[${host}]:${n.port}` : `${host}:${n.port}`;
+    return `${scheme}://${hp}${apiPath}`;
+  }
+
   function hopBadge(ep) {
     if (!ep) return '';
     if (ep.is_loopback) return `<span class="badge b-hop0">0-HOP LOOPBACK</span>`;
-    return `<span class="badge b-hop1">1-HOP ${esc((ep.transport || 'DIRECT').toUpperCase())}</span>`;
+    if (isTailscaleIP(ep.host)) return `<span class="badge b-hop1">1-HOP TAILSCALE</span>`;
+    return `<span class="badge b-hop1">1-HOP LAN</span>`;
   }
 
   function fmtUptime(sec) {
@@ -805,7 +841,10 @@
         </div>
         <div class="endpoint-box">
           <span>${esc(ep.base_url || '')}</span>
-          <button class="sm" data-action="copy" data-text="${esc(ep.base_url || '')}">Copy</button>
+          <div style="display:flex;gap:6px;flex-shrink:0;">
+            <button class="sm" data-action="copy" data-text="${esc(ep.base_url || '')}">Copy</button>
+            ${ep.is_loopback && directRemoteURL(n, $('transport-mode').value) ? `<button class="sm" data-action="copy" data-text="${esc(directRemoteURL(n, $('transport-mode').value))}" title="Copy remote Tailscale/LAN URL without changing Caller">Copy Direct</button>` : ''}
+          </div>
         </div>
         <div class="models-list">${modelRows}</div>
         ${modeHtml}
@@ -869,6 +908,20 @@
     const trFlag = tr && tr !== 'auto' ? ` --transport ${tr}` : '';
     $('cmd-sync-omp').textContent = `llmmesh sync --target omp --server ${origin}${hostFlag}${trFlag}`;
     $('cmd-sync-json').textContent = `llmmesh sync --target json --server ${origin}${hostFlag}${trFlag} --output llmmesh.json`;
+
+    const cjItems = [
+      { label: 'Join Follower', cmd: `llmmesh join "$LLMMESH_INVITE" --mode follower --install-service` },
+      { label: 'Join Worker', cmd: `llmmesh join "$LLMMESH_INVITE" --mode worker` },
+      { label: 'Connect OMP', cmd: `llmmesh connect omp --server ${origin}${trFlag}` },
+      { label: 'Connect Env (fish)', cmd: `llmmesh connect env --server ${origin} --shell fish` },
+      { label: 'Doctor', cmd: `llmmesh doctor --server ${origin}` },
+    ];
+    $('connect-join-commands').innerHTML = cjItems.map(item =>
+      `<div class="endpoint-box">
+        <span style="display:flex;gap:10px;align-items:center;"><strong style="color:var(--text-muted);min-width:128px;font-family:var(--sans);font-size:11.5px;">${esc(item.label)}</strong><code>${esc(item.cmd)}</code></span>
+        <button class="sm" data-action="copy" data-text="${esc(item.cmd)}">Copy</button>
+      </div>`
+    ).join('');
 
     try {
       const [ompYaml, jsonManifest] = await Promise.all([

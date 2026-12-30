@@ -1,0 +1,1079 @@
+package setup
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	ompextension "llmmesh/integrations/omp-extension"
+	"llmmesh/internal/exporter"
+	"llmmesh/internal/model"
+	"llmmesh/internal/server"
+	"llmmesh/internal/store"
+)
+
+// InitOptions configures `llmmesh init`.
+type InitOptions struct {
+	Bind           string
+	UnsafeBindAll  bool
+	Port           int
+	DataDir        string
+	ConfigDir      string
+	Scan           bool
+	ExtraPorts     string
+	Token          string
+	InstallService bool
+	System         bool
+	DryRun         bool
+	Force          bool
+	Hostname       string
+}
+
+// InviteOptions configures `llmmesh invite`.
+type InviteOptions struct {
+	ConfigDir string
+	Primary   string
+	Token     string
+	EnvSafe   bool
+}
+
+// JoinOptions configures `llmmesh join`.
+type JoinOptions struct {
+	InviteArg      string
+	InviteEnv      string
+	InviteFile     string
+	Primary        string
+	Token          string
+	Mode           string // follower | worker
+	ConfigDir      string
+	DataDir        string
+	Bind           string
+	UnsafeBindAll  bool
+	Port           int
+	WorkerPort     int
+	NodeID         string
+	Role           string
+	Backend        string
+	APIKeyEnv      string
+	InstallService bool
+	System         bool
+	DryRun         bool
+	Hostname       string
+}
+
+// ConnectOptions configures `llmmesh connect <target>`.
+type ConnectOptions struct {
+	Target    string // omp | env | python | curl
+	Server    string
+	Token     string
+	ConfigDir string
+	Transport string
+	Shell     string // bash | zsh | fish
+	OMPDir    string
+	DryRun    bool
+}
+
+// DoctorOptions configures `llmmesh doctor`.
+type DoctorOptions struct {
+	Server    string
+	Token     string
+	ConfigDir string
+	OMPDir    string
+}
+
+func defaultHost(override string) string {
+	if h := strings.TrimSpace(override); h != "" {
+		return h
+	}
+	if h, err := os.Hostname(); err == nil && strings.TrimSpace(h) != "" {
+		return strings.TrimSpace(h)
+	}
+	return "localhost"
+}
+
+func resolveAbsDataDir(override string) (string, error) {
+	d, err := store.ResolveDataDir(override)
+	if err != nil {
+		return "", err
+	}
+	if abs, err := filepath.Abs(d); err == nil {
+		return abs, nil
+	}
+	return d, nil
+}
+
+func resolveAbsConfigDir(override string) (string, error) {
+	d, err := ResolveConfigDir(override)
+	if err != nil {
+		return "", err
+	}
+	if abs, err := filepath.Abs(d); err == nil {
+		return abs, nil
+	}
+	return d, nil
+}
+
+func validatePort(port int, name string) error {
+	if port < 1 || port > 65535 {
+		return fmt.Errorf("%s %d out of range (1..65535)", name, port)
+	}
+	return nil
+}
+
+// RunInit implements `llmmesh init`.
+func RunInit(ctx context.Context, opts InitOptions, stdout, stderr io.Writer) error {
+	if opts.Port == 0 {
+		opts.Port = 8480
+	}
+	if err := validatePort(opts.Port, "--port"); err != nil {
+		return err
+	}
+	extraPorts, err := ParseExtraPorts(opts.ExtraPorts)
+	if err != nil {
+		return err
+	}
+
+	netInfo := DetectLocalNetwork()
+	bindIP, advertisedIP, err := ResolveBindAddress(opts.Bind, netInfo, opts.UnsafeBindAll)
+	if err != nil {
+		return err
+	}
+	listenAddr := net.JoinHostPort(bindIP, strconv.Itoa(opts.Port))
+	primaryURL := "http://" + net.JoinHostPort(advertisedIP, strconv.Itoa(opts.Port))
+
+	configDir, err := resolveAbsConfigDir(opts.ConfigDir)
+	if err != nil {
+		return err
+	}
+	dataDir, err := resolveAbsDataDir(opts.DataDir)
+	if err != nil {
+		return err
+	}
+	credPath := CredentialsPath(configDir)
+	existingEnv, err := ReadEnvFile(credPath)
+	if err != nil {
+		return err
+	}
+
+	token := strings.TrimSpace(opts.Token)
+	tokenAction := "provided"
+	if token == "" {
+		if prev := strings.TrimSpace(existingEnv["LLMMESH_API_TOKEN"]); prev != "" && !opts.Force {
+			token = prev
+			tokenAction = "preserved"
+		} else {
+			token, err = GenerateAPIToken()
+			if err != nil {
+				return err
+			}
+			tokenAction = "generated"
+		}
+	}
+
+	skipDiskWrites := opts.DryRun && !opts.InstallService
+	if !skipDiskWrites {
+		envMap := map[string]string{
+			"LLMMESH_API_TOKEN":   token,
+			"LLMMESH_PRIMARY_URL": primaryURL,
+			"LLMMESH_SERVERS":     primaryURL,
+		}
+		err := WriteEnvFileAtomic(credPath, []string{"LLMMESH_API_TOKEN", "LLMMESH_PRIMARY_URL", "LLMMESH_SERVERS"}, envMap)
+		if err != nil {
+			return err
+		}
+	}
+
+	hostname := defaultHost(opts.Hostname)
+	var discovered []DiscoveredWorker
+	statePath := filepath.Join(dataDir, store.StateFilename)
+	if opts.Scan {
+		scanPorts := MergeScanPorts(DefaultScanPorts, extraPorts)
+		discovered = ScanLocalPorts(ctx, scanPorts, netInfo, hostname, ScanTimeout)
+		if len(discovered) > 0 && !skipDiskWrites {
+			st, err := store.Open(dataDir)
+			if err != nil {
+				return fmt.Errorf("open store: %w", err)
+			}
+			statePath = st.StatePath()
+			nodes := make([]model.Node, 0, len(discovered))
+			for _, w := range discovered {
+				nodes = append(nodes, w.Node)
+			}
+			var roles []model.Role
+			if len(st.ListRoles()) == 0 {
+				roles = BuildDefaultRoles(discovered)
+			}
+			if _, _, err := st.ImportSeed(model.SeedFile{Version: model.StateVersion, Nodes: nodes, Roles: roles}, false); err != nil {
+				return fmt.Errorf("persist discovered nodes: %w", err)
+			}
+		}
+	}
+
+	if opts.InstallService {
+		spec := ServiceSpec{
+			Role:       ServicePrimary,
+			ListenAddr: listenAddr,
+			DataDir:    dataDir,
+			EnvFile:    credPath,
+			System:     opts.System,
+		}
+		if err := InstallService(spec, opts.DryRun, stdout); err != nil {
+			return err
+		}
+	}
+
+	invite, err := EncodeInvite(primaryURL, token)
+	if err != nil {
+		return err
+	}
+
+	_ = stderr
+	fmt.Fprintf(stdout, "llmmesh initialized (%s)\n", tokenAction+" token "+MaskToken(token))
+	fmt.Fprintf(stdout, "  Dashboard:    %s/\n", primaryURL)
+	fmt.Fprintf(stdout, "  Listen:       %s\n", listenAddr)
+	if skipDiskWrites {
+		fmt.Fprintf(stdout, "  Credentials:  %s (dry-run, not written)\n", credPath)
+	} else {
+		fmt.Fprintf(stdout, "  Credentials:  %s (0600)\n", credPath)
+	}
+	fmt.Fprintf(stdout, "  State:        %s\n", statePath)
+	if opts.Scan {
+		fmt.Fprintf(stdout, "  Discovered:   %d local LLM endpoint(s)\n", len(discovered))
+		for _, w := range discovered {
+			ctxStr := ""
+			if w.Snapshot.DetectedCtx > 0 {
+				ctxStr = fmt.Sprintf(" ctx=%d", w.Snapshot.DetectedCtx)
+			}
+			fmt.Fprintf(stdout, "    - %s backend=%s disable_loopback=%v%s (%s)\n",
+				w.Node.ID, w.Node.Backend, w.Node.DisableLoopback, ctxStr, w.Snapshot.Endpoint)
+		}
+	}
+	fmt.Fprintln(stdout)
+	fmt.Fprintln(stdout, "Onboard a Follower:")
+	fmt.Fprintf(stdout, "  llmmesh join %s --mode follower --install-service\n", invite)
+	fmt.Fprintf(stdout, "  LLMMESH_INVITE=%s llmmesh join --mode follower --install-service\n", invite)
+	fmt.Fprintln(stdout)
+	fmt.Fprintln(stdout, "Onboard a Worker:")
+	fmt.Fprintf(stdout, "  LLMMESH_INVITE=%s llmmesh join --mode worker\n", invite)
+	fmt.Fprintln(stdout)
+	fmt.Fprintln(stdout, "Connect Oh My Pi:")
+	fmt.Fprintf(stdout, "  llmmesh connect omp --server %s\n", primaryURL)
+	return nil
+}
+
+// RunInvite implements `llmmesh invite`.
+func RunInvite(opts InviteOptions, stdout io.Writer) error {
+	configDir, err := resolveAbsConfigDir(opts.ConfigDir)
+	if err != nil {
+		return err
+	}
+	credPath := CredentialsPath(configDir)
+	envMap, err := ReadEnvFile(credPath)
+	if err != nil {
+		return err
+	}
+
+	primary := strings.TrimSpace(opts.Primary)
+	if primary == "" {
+		primary = strings.TrimSpace(envMap["LLMMESH_PRIMARY_URL"])
+	}
+	if primary == "" {
+		servers := ParseServerList(envMap["LLMMESH_SERVERS"])
+		if len(servers) > 0 {
+			primary = servers[0]
+		}
+	}
+	token := strings.TrimSpace(opts.Token)
+	if token == "" {
+		token = strings.TrimSpace(envMap["LLMMESH_API_TOKEN"])
+	}
+	if token == "" {
+		token = strings.TrimSpace(os.Getenv("LLMMESH_API_TOKEN"))
+	}
+
+	invite, err := EncodeInvite(primary, token)
+	if err != nil {
+		return fmt.Errorf("cannot build invite from %s: %w", credPath, err)
+	}
+
+	fmt.Fprintf(stdout, "Invite Token:\n  %s\n\n", invite)
+	if opts.EnvSafe {
+		fmt.Fprintln(stdout, "Follower (env-safe, keeps token out of ps aux):")
+		fmt.Fprintf(stdout, "  LLMMESH_INVITE=%s llmmesh join --mode follower --install-service\n\n", invite)
+		fmt.Fprintln(stdout, "Worker (env-safe, keeps token out of ps aux):")
+		fmt.Fprintf(stdout, "  LLMMESH_INVITE=%s llmmesh join --mode worker\n", invite)
+	} else {
+		fmt.Fprintln(stdout, "Follower:")
+		fmt.Fprintf(stdout, "  llmmesh join %s --mode follower --install-service\n\n", invite)
+		fmt.Fprintln(stdout, "Worker:")
+		fmt.Fprintf(stdout, "  llmmesh join %s --mode worker\n", invite)
+		fmt.Fprintln(stdout, "\nEnv-safe (keeps token out of ps aux):")
+		fmt.Fprintf(stdout, "  LLMMESH_INVITE=%s llmmesh join --mode follower --install-service\n", invite)
+		fmt.Fprintf(stdout, "  LLMMESH_INVITE=%s llmmesh join --mode worker\n", invite)
+	}
+	return nil
+}
+
+// RunJoin implements `llmmesh join [invite]`.
+func RunJoin(ctx context.Context, opts JoinOptions, stdout, stderr io.Writer) error {
+	inv, err := ResolveInvite(opts.InviteArg, opts.InviteEnv, opts.InviteFile, opts.Primary, opts.Token)
+	if err != nil {
+		return err
+	}
+
+	mode := strings.ToLower(strings.TrimSpace(opts.Mode))
+	if mode == "" {
+		mode = "follower"
+	}
+	if mode != "follower" && mode != "worker" {
+		return fmt.Errorf("invalid --mode %q (must be follower or worker)", opts.Mode)
+	}
+
+	// Verify Primary connectivity and Bearer auth before making local changes.
+	stResp, stCode, err := FetchStatus(ctx, inv.Primary, inv.Token)
+	if err != nil {
+		if stCode == 401 {
+			return fmt.Errorf("primary rejected invite token (HTTP 401): %w", err)
+		}
+		return fmt.Errorf("cannot reach primary %s: %w", inv.Primary, err)
+	}
+	pulledState, stateCode, err := FetchState(ctx, inv.Primary, inv.Token)
+	if err != nil {
+		if stateCode == 401 {
+			return fmt.Errorf("primary rejected invite token on /api/v1/state (HTTP 401): %w", err)
+		}
+		return fmt.Errorf("failed to authenticate and fetch state from primary %s: %w", inv.Primary, err)
+	}
+
+	_ = stderr
+	switch mode {
+	case "follower":
+		return runJoinFollower(inv, stResp, pulledState, opts, stdout)
+	case "worker":
+		return runJoinWorker(ctx, inv, stResp, opts, stdout)
+	default:
+		return fmt.Errorf("unsupported mode %q", mode)
+	}
+}
+
+func runJoinFollower(inv InvitePayload, stResp server.StatusResponse, pulledState model.StateFile, opts JoinOptions, stdout io.Writer) error {
+	if opts.Port == 0 {
+		opts.Port = 8480
+	}
+	if err := validatePort(opts.Port, "--port"); err != nil {
+		return err
+	}
+
+	netInfo := DetectLocalNetwork()
+	bindIP, advertisedIP, err := ResolveBindAddress(opts.Bind, netInfo, opts.UnsafeBindAll)
+	if err != nil {
+		return err
+	}
+	listenAddr := net.JoinHostPort(bindIP, strconv.Itoa(opts.Port))
+	followerURL := "http://" + net.JoinHostPort(advertisedIP, strconv.Itoa(opts.Port))
+
+	configDir, err := resolveAbsConfigDir(opts.ConfigDir)
+	if err != nil {
+		return err
+	}
+	dataDir, err := resolveAbsDataDir(opts.DataDir)
+	if err != nil {
+		return err
+	}
+	followerEnvPath := FollowerEnvPath(configDir)
+	credPath := CredentialsPath(configDir)
+	statePath := filepath.Join(dataDir, store.StateFilename)
+	serversVal := strings.Join(ParseServerList(inv.Primary+","+followerURL), ",")
+
+	skipDiskWrites := opts.DryRun && !opts.InstallService
+	if !skipDiskWrites {
+		followerEnv := map[string]string{
+			"LLMMESH_API_TOKEN":           inv.Token,
+			"LLMMESH_FOLLOW_TOKEN":        inv.Token,
+			"LLMMESH_FOLLOW_PRIMARY":      inv.Primary,
+			"LLMMESH_ENABLE_MODE_CONTROL": "false",
+		}
+		if err := WriteEnvFileAtomic(followerEnvPath, []string{
+			"LLMMESH_API_TOKEN",
+			"LLMMESH_FOLLOW_TOKEN",
+			"LLMMESH_FOLLOW_PRIMARY",
+			"LLMMESH_ENABLE_MODE_CONTROL",
+		}, followerEnv); err != nil {
+			return err
+		}
+
+		credEnv := map[string]string{
+			"LLMMESH_API_TOKEN":   inv.Token,
+			"LLMMESH_PRIMARY_URL": inv.Primary,
+			"LLMMESH_SERVERS":     serversVal,
+		}
+		if err := WriteEnvFileAtomic(credPath, []string{
+			"LLMMESH_API_TOKEN",
+			"LLMMESH_PRIMARY_URL",
+			"LLMMESH_SERVERS",
+		}, credEnv); err != nil {
+			return err
+		}
+
+		st, err := store.Open(dataDir)
+		if err != nil {
+			return fmt.Errorf("open follower store: %w", err)
+		}
+		statePath = st.StatePath()
+		if _, _, err := st.ReplaceState(pulledState); err != nil {
+			return fmt.Errorf("mirror initial state: %w", err)
+		}
+		if _, err := os.Stat(statePath); errors.Is(err, os.ErrNotExist) {
+			raw, _, _, err := st.CanonicalStateBytes()
+			if err != nil {
+				return err
+			}
+			if err := exporter.AtomicWriteFile(statePath, raw, 0o600); err != nil {
+				return err
+			}
+		}
+	}
+
+	if opts.InstallService {
+		spec := ServiceSpec{
+			Role:           ServiceFollower,
+			ListenAddr:     listenAddr,
+			DataDir:        dataDir,
+			EnvFile:        followerEnvPath,
+			PrimaryURL:     inv.Primary,
+			FollowInterval: 30 * time.Second,
+			System:         opts.System,
+		}
+		if err := InstallService(spec, opts.DryRun, stdout); err != nil {
+			return err
+		}
+	}
+
+	fmt.Fprintf(stdout, "joined primary %s (v%s, host=%s) as follower\n", inv.Primary, stResp.Version, stResp.Hostname)
+	fmt.Fprintf(stdout, "  Follower URL: %s\n", followerURL)
+	fmt.Fprintf(stdout, "  Listen:       %s\n", listenAddr)
+	fmt.Fprintf(stdout, "  Servers:      %s\n", serversVal)
+	fmt.Fprintf(stdout, "  Mirrored:     %d node(s), %d role(s)\n", len(pulledState.Nodes), len(pulledState.Roles))
+	if skipDiskWrites {
+		fmt.Fprintf(stdout, "  Follower Env: %s (dry-run, not written)\n", followerEnvPath)
+		fmt.Fprintf(stdout, "  Credentials:  %s (dry-run, not written)\n", credPath)
+	} else {
+		fmt.Fprintf(stdout, "  Follower Env: %s (0600)\n", followerEnvPath)
+		fmt.Fprintf(stdout, "  Credentials:  %s (0600)\n", credPath)
+		fmt.Fprintf(stdout, "  State:        %s\n", statePath)
+	}
+	return nil
+}
+
+func runJoinWorker(ctx context.Context, inv InvitePayload, stResp server.StatusResponse, opts JoinOptions, stdout io.Writer) error {
+	hostname := defaultHost(opts.Hostname)
+	netInfo := DetectLocalNetwork()
+
+	workerPort := opts.WorkerPort
+	var discovered *DiscoveredWorker
+	if workerPort > 0 {
+		if err := validatePort(workerPort, "--worker-port"); err != nil {
+			return err
+		}
+		found := ScanLocalPorts(ctx, []int{workerPort}, netInfo, hostname, ScanTimeout)
+		if len(found) > 0 {
+			discovered = &found[0]
+		}
+	} else {
+		found := ScanLocalPorts(ctx, DefaultScanPorts, netInfo, hostname, ScanTimeout)
+		if len(found) == 0 {
+			return errors.New("no local LLM endpoint detected on default ports; specify --worker-port <port>")
+		}
+		discovered = &found[0]
+		workerPort = discovered.Port
+	}
+
+	loopbackReachable := CheckTCPReachable("127.0.0.1", workerPort, 500*time.Millisecond)
+	disableLoopback := !loopbackReachable
+
+	addr := ""
+	tsAddr := ""
+	if discovered != nil {
+		addr = discovered.Node.Address
+		tsAddr = discovered.Node.TailscaleAddress
+	}
+	if b := strings.ToLower(strings.TrimSpace(opts.Bind)); b != "" && b != "auto" {
+		if _, advIP, err := ResolveBindAddress(b, netInfo, opts.UnsafeBindAll); err == nil {
+			addr = advIP
+			if IsTailscaleIP(net.ParseIP(advIP)) {
+				tsAddr = advIP
+			}
+		} else {
+			return err
+		}
+	} else {
+		if addr == "" || (addr == "127.0.0.1" && (len(netInfo.LANIPs) > 0 || len(netInfo.TailscaleIPs) > 0)) {
+			if len(netInfo.LANIPs) > 0 {
+				addr = netInfo.LANIPs[0]
+			} else if len(netInfo.TailscaleIPs) > 0 {
+				addr = netInfo.TailscaleIPs[0]
+			} else if addr == "" {
+				addr = "127.0.0.1"
+			}
+		}
+		if tsAddr == "" && len(netInfo.TailscaleIPs) > 0 {
+			tsAddr = netInfo.TailscaleIPs[0]
+		}
+	}
+
+	nodeID := strings.TrimSpace(opts.NodeID)
+	if nodeID == "" {
+		nodeID = fmt.Sprintf("%s-%d", SanitizeNodeID(hostname), workerPort)
+	}
+
+	backend := model.BackendType(strings.ToLower(strings.TrimSpace(opts.Backend)))
+	if backend == "" || backend == model.BackendAuto {
+		if discovered != nil && discovered.Snapshot.DetectedBackend != "" && discovered.Snapshot.DetectedBackend != model.BackendUnknown {
+			backend = discovered.Snapshot.DetectedBackend
+		} else {
+			backend = model.BackendAuto
+		}
+	}
+
+	authMode := "none"
+	apiKeyEnv := strings.TrimSpace(opts.APIKeyEnv)
+	if apiKeyEnv != "" {
+		authMode = "bearer"
+	}
+
+	var detectedCtx int
+	var activeModel string
+	if discovered != nil {
+		detectedCtx = discovered.Snapshot.DetectedCtx
+		activeModel = discovered.Snapshot.ActiveModel
+	}
+
+	node := model.Node{
+		ID:               nodeID,
+		Name:             nodeID,
+		Hostname:         hostname,
+		Scheme:           "http",
+		Address:          addr,
+		TailscaleAddress: tsAddr,
+		Port:             workerPort,
+		APIPath:          "/v1",
+		DisableLoopback:  disableLoopback,
+		Backend:          backend,
+		AuthMode:         authMode,
+		APIKeyEnv:        apiKeyEnv,
+		Capabilities: model.ModelCapabilities{
+			ContextWindow: detectedCtx,
+		},
+		Enabled: true,
+	}
+	if err := model.NormalizeAndValidateNode(&node); err != nil {
+		return fmt.Errorf("invalid worker node config: %w", err)
+	}
+
+	var role *model.Role
+	if roleID := strings.TrimSpace(opts.Role); roleID != "" {
+		r := model.Role{
+			ID:      roleID,
+			Name:    roleID,
+			NodeID:  node.ID,
+			ModelID: activeModel,
+			Capabilities: model.ModelCapabilities{
+				ContextWindow: detectedCtx,
+			},
+			Enabled: true,
+		}
+		if err := model.NormalizeAndValidateRole(&r); err != nil {
+			return fmt.Errorf("invalid role config: %w", err)
+		}
+		role = &r
+	}
+
+	if opts.DryRun {
+		payload := map[string]any{"node": node}
+		if role != nil {
+			payload["role"] = role
+		}
+		raw, _ := json.MarshalIndent(payload, "", "  ")
+		fmt.Fprintf(stdout, "[dry-run] would register on %s:\n%s\n", inv.Primary, string(raw))
+		return nil
+	}
+
+	savedNode, err := UpsertNodeRemote(ctx, inv.Primary, inv.Token, node)
+	if err != nil {
+		return fmt.Errorf("register worker node %q on %s: %w", node.ID, inv.Primary, err)
+	}
+	if role != nil {
+		if _, err := UpsertRoleRemote(ctx, inv.Primary, inv.Token, *role); err != nil {
+			return fmt.Errorf("bind role %q to node %q on %s: %w", role.ID, node.ID, inv.Primary, err)
+		}
+	}
+
+	snaps, probeErr := TriggerProbe(ctx, inv.Primary, inv.Token)
+	var mySnap *model.ProbeSnapshot
+	for i := range snaps {
+		if snaps[i].NodeID == savedNode.ID {
+			mySnap = &snaps[i]
+			break
+		}
+	}
+
+	fmt.Fprintf(stdout, "registered worker %q on primary %s (v%s)\n", savedNode.ID, inv.Primary, stResp.Version)
+	fmt.Fprintf(stdout, "  Address:          %s:%d\n", savedNode.Address, savedNode.Port)
+	if savedNode.TailscaleAddress != "" {
+		fmt.Fprintf(stdout, "  Tailscale:        %s\n", savedNode.TailscaleAddress)
+	}
+	fmt.Fprintf(stdout, "  disable_loopback: %v\n", savedNode.DisableLoopback)
+	if role != nil {
+		fmt.Fprintf(stdout, "  Role:             %s\n", role.ID)
+	}
+	if probeErr != nil {
+		fmt.Fprintf(stdout, "  Probe warning:    %v\n", probeErr)
+		return nil
+	}
+	if mySnap != nil {
+		fmt.Fprintf(stdout, "  Status:           %s\n", strings.ToUpper(mySnap.Status))
+		fmt.Fprintf(stdout, "  Backend:          %s\n", mySnap.DetectedBackend)
+		fmt.Fprintf(stdout, "  detected_ctx:     %d\n", mySnap.DetectedCtx)
+		fmt.Fprintf(stdout, "  Endpoint:         %s\n", mySnap.Endpoint)
+		if mySnap.ActiveModel != "" {
+			fmt.Fprintf(stdout, "  Active Model:     %s\n", mySnap.ActiveModel)
+		}
+		if mySnap.Error != "" {
+			fmt.Fprintf(stdout, "  Probe Error:      %s\n", mySnap.Error)
+		}
+	}
+	return nil
+}
+
+func resolveClientServersAndToken(serverFlag, tokenFlag, configDir string) ([]string, string, string, error) {
+	credPath := CredentialsPath(configDir)
+	envMap, err := ReadEnvFile(credPath)
+	if err != nil {
+		return nil, "", credPath, err
+	}
+
+	var servers []string
+	if s := strings.TrimSpace(serverFlag); s != "" {
+		servers = ParseServerList(s)
+	} else if s := strings.TrimSpace(envMap["LLMMESH_SERVERS"]); s != "" {
+		servers = ParseServerList(s)
+	} else if s := strings.TrimSpace(envMap["LLMMESH_PRIMARY_URL"]); s != "" {
+		servers = ParseServerList(s)
+	} else if s := strings.TrimSpace(os.Getenv("LLMMESH_SERVERS")); s != "" {
+		servers = ParseServerList(s)
+	} else if s := strings.TrimSpace(os.Getenv("LLMMESH_SERVER")); s != "" {
+		servers = ParseServerList(s)
+	}
+
+	token := strings.TrimSpace(tokenFlag)
+	if token == "" {
+		token = strings.TrimSpace(envMap["LLMMESH_API_TOKEN"])
+	}
+	if token == "" {
+		token = strings.TrimSpace(os.Getenv("LLMMESH_API_TOKEN"))
+	}
+	return servers, token, credPath, nil
+}
+
+func resolveAgentDirs(ompDirOverride string) []string {
+	if d := strings.TrimSpace(ompDirOverride); d != "" {
+		return []string{filepath.Clean(d)}
+	}
+	seen := make(map[string]struct{})
+	var candidates []string
+	addIfExists := func(p string) {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			return
+		}
+		clean := filepath.Clean(p)
+		if _, dup := seen[clean]; dup {
+			return
+		}
+		if info, err := os.Stat(clean); err == nil && info.IsDir() {
+			seen[clean] = struct{}{}
+			candidates = append(candidates, clean)
+		}
+	}
+
+	if piDir := os.Getenv("PI_CODING_AGENT_DIR"); piDir != "" {
+		addIfExists(piDir)
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		addIfExists(filepath.Join(home, ".omp", "agent"))
+		addIfExists(filepath.Join(home, ".pi", "agent"))
+		if len(candidates) == 0 {
+			candidates = append(candidates, filepath.Join(home, ".omp", "agent"))
+		}
+	}
+	return candidates
+}
+
+var staticLLMMeshProviderRe = regexp.MustCompile(`^\s{2}(llmmesh-[A-Za-z0-9._-]+)\s*:`)
+
+// DetectStaticModelsYMLProviders inspects <dir>/models.yml for static llmmesh-* provider entries.
+func DetectStaticModelsYMLProviders(agentDir string) []string {
+	raw, err := os.ReadFile(filepath.Join(agentDir, "models.yml"))
+	if err != nil {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	var found []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSuffix(line, "\r")
+		if m := staticLLMMeshProviderRe.FindStringSubmatch(line); len(m) == 2 {
+			if _, dup := seen[m[1]]; !dup {
+				seen[m[1]] = struct{}{}
+				found = append(found, m[1])
+			}
+		}
+	}
+	sort.Strings(found)
+	return found
+}
+
+type ompExtensionConfigFile struct {
+	Servers   []string `json:"servers"`
+	Transport string   `json:"transport"`
+	APIToken  string   `json:"api_token"`
+	TimeoutMs int      `json:"timeout_ms"`
+}
+
+func shellSingleQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// RunConnect implements `llmmesh connect <target>`.
+func RunConnect(opts ConnectOptions, stdout, stderr io.Writer) error {
+	target := strings.ToLower(strings.TrimSpace(opts.Target))
+	if target == "" {
+		return errors.New("connect target is required (omp, env, python, or curl)")
+	}
+	configDir, err := resolveAbsConfigDir(opts.ConfigDir)
+	if err != nil {
+		return err
+	}
+	servers, token, _, err := resolveClientServersAndToken(opts.Server, opts.Token, configDir)
+	if err != nil {
+		return err
+	}
+	if len(servers) == 0 {
+		servers = []string{"http://127.0.0.1:8480"}
+	}
+
+	transport := strings.ToLower(strings.TrimSpace(opts.Transport))
+	if transport == "" {
+		transport = "auto"
+	}
+	switch transport {
+	case "auto", "lan", "tailscale":
+	default:
+		return fmt.Errorf("invalid --transport %q (must be auto, lan, or tailscale)", opts.Transport)
+	}
+
+	switch target {
+	case "omp":
+		dirs := resolveAgentDirs(opts.OMPDir)
+		if len(dirs) == 0 {
+			return errors.New("could not determine OMP agent directory; pass --omp-dir <path>")
+		}
+		extCfgPath := OMPExtensionConfigPath(configDir)
+		cfg := ompExtensionConfigFile{
+			Servers:   servers,
+			Transport: transport,
+			APIToken:  token,
+			TimeoutMs: 1200,
+		}
+
+		for _, dir := range dirs {
+			if conflicts := DetectStaticModelsYMLProviders(dir); len(conflicts) > 0 {
+				fmt.Fprintf(stderr, "warning: %s contains static provider(s) [%s]; remove duplicates to avoid runtime collisions\n",
+					filepath.Join(dir, "models.yml"), strings.Join(conflicts, ", "))
+			}
+		}
+
+		if opts.DryRun {
+			maskedCfg := cfg
+			maskedCfg.APIToken = MaskToken(cfg.APIToken)
+			raw, _ := json.MarshalIndent(maskedCfg, "", "  ")
+			fmt.Fprintln(stdout, "[dry-run] would write OMP extension files:")
+			for _, dir := range dirs {
+				fmt.Fprintf(stdout, "  - %s (%d bytes)\n", filepath.Join(dir, "extensions", "llmmesh", "index.ts"), len(ompextension.IndexTS))
+			}
+			fmt.Fprintf(stdout, "  - %s (0600):\n%s\n", extCfgPath, string(raw))
+			return nil
+		}
+
+		for _, dir := range dirs {
+			extPath := filepath.Join(dir, "extensions", "llmmesh", "index.ts")
+			if err := exporter.AtomicWriteFile(extPath, ompextension.IndexTS, 0o644); err != nil {
+				return fmt.Errorf("write OMP extension %s: %w", extPath, err)
+			}
+			fmt.Fprintf(stdout, "wrote OMP extension -> %s\n", extPath)
+		}
+
+		raw, err := json.MarshalIndent(cfg, "", "  ")
+		if err != nil {
+			return err
+		}
+		raw = append(raw, '\n')
+		if err := exporter.AtomicWriteFile(extCfgPath, raw, 0o600); err != nil {
+			return fmt.Errorf("write OMP extension config %s: %w", extCfgPath, err)
+		}
+		fmt.Fprintf(stdout, "wrote OMP config -> %s (0600)\n", extCfgPath)
+		return nil
+
+	case "env":
+		shell := strings.ToLower(strings.TrimSpace(opts.Shell))
+		if shell == "" {
+			shell = "bash"
+		}
+		joined := strings.Join(servers, ",")
+		switch shell {
+		case "fish":
+			fmt.Fprintf(stdout, "set -gx LLMMESH_SERVERS %s\n", shellSingleQuote(joined))
+			fmt.Fprintf(stdout, "set -gx LLMMESH_PRIMARY_URL %s\n", shellSingleQuote(servers[0]))
+			fmt.Fprintf(stdout, "set -gx LLMMESH_TRANSPORT %s\n", shellSingleQuote(transport))
+			if token != "" {
+				fmt.Fprintf(stdout, "set -gx LLMMESH_API_TOKEN %s\n", shellSingleQuote(token))
+			}
+		case "bash", "zsh":
+			fmt.Fprintf(stdout, "export LLMMESH_SERVERS=%s\n", shellSingleQuote(joined))
+			fmt.Fprintf(stdout, "export LLMMESH_PRIMARY_URL=%s\n", shellSingleQuote(servers[0]))
+			fmt.Fprintf(stdout, "export LLMMESH_TRANSPORT=%s\n", shellSingleQuote(transport))
+			if token != "" {
+				fmt.Fprintf(stdout, "export LLMMESH_API_TOKEN=%s\n", shellSingleQuote(token))
+			}
+		default:
+			return fmt.Errorf("unsupported --shell %q (must be bash, zsh, or fish)", opts.Shell)
+		}
+		return nil
+
+	case "python":
+		serversJSON, _ := json.Marshal(servers)
+		fmt.Fprintf(stdout, `import json, os, urllib.request
+from openai import OpenAI
+
+SERVERS = %s
+TRANSPORT = %q
+TOKEN = os.environ.get("LLMMESH_API_TOKEN", "")
+
+def load_manifest():
+    headers = {"Accept": "application/json"}
+    if TOKEN:
+        headers["Authorization"] = f"Bearer {TOKEN}"
+    last_err = None
+    for srv in SERVERS:
+        try:
+            req = urllib.request.Request(f"{srv}/api/v1/export/json?transport={TRANSPORT}", headers=headers)
+            with urllib.request.urlopen(req, timeout=2.5) as resp:
+                return json.load(resp)
+        except Exception as err:
+            last_err = err
+    raise RuntimeError(f"all llmmesh servers failed: {last_err}")
+
+manifest = load_manifest()
+role = next(iter(manifest["roles"].values()))
+client = OpenAI(base_url=role["base_url"], api_key=os.environ.get(role.get("api_key_env", ""), "not-needed"))
+print(f"direct zero-proxy endpoint: {role['base_url']} model={role['model']}")
+`, string(serversJSON), transport)
+		return nil
+
+	case "curl":
+		authHeader := ""
+		if token != "" {
+			authHeader = ` -H "Authorization: Bearer $LLMMESH_API_TOKEN"`
+		}
+		fmt.Fprintf(stdout, "curl -sS%s %s/api/v1/export/json?transport=%s | jq '.roles'\n", authHeader, servers[0], transport)
+		return nil
+
+	default:
+		return fmt.Errorf("unsupported connect target %q (must be omp, env, python, or curl)", opts.Target)
+	}
+}
+
+type doctorLevel string
+
+const (
+	docPass doctorLevel = "PASS"
+	docWarn doctorLevel = "WARN"
+	docFail doctorLevel = "FAIL"
+)
+
+// RunDoctor implements `llmmesh doctor`.
+// It returns an error (causing non-zero exit) iff any check reports FAIL.
+func RunDoctor(ctx context.Context, opts DoctorOptions, stdout io.Writer) error {
+	configDir, err := resolveAbsConfigDir(opts.ConfigDir)
+	if err != nil {
+		return err
+	}
+
+	failCount := 0
+	warnCount := 0
+	record := func(level doctorLevel, label, detail string) {
+		fmt.Fprintf(stdout, "[%s] %s: %s\n", level, label, detail)
+		switch level {
+		case docFail:
+			failCount++
+		case docWarn:
+			warnCount++
+		}
+	}
+
+	// 1. Credentials file & 0600 permissions check
+	credPath := CredentialsPath(configDir)
+	envMap, envErr := ReadEnvFile(credPath)
+	if info, statErr := os.Stat(credPath); statErr != nil {
+		if strings.TrimSpace(opts.Server) != "" {
+			record(docWarn, "credentials", fmt.Sprintf("%s not found (using --server override)", credPath))
+		} else {
+			record(docFail, "credentials", fmt.Sprintf("%s not found", credPath))
+		}
+	} else if envErr != nil {
+		record(docFail, "credentials", envErr.Error())
+	} else {
+		perm := info.Mode().Perm()
+		if perm&0o077 != 0 {
+			record(docFail, "credentials", fmt.Sprintf("%s has insecure mode %04o (expected 0600)", credPath, perm))
+		} else {
+			record(docPass, "credentials", fmt.Sprintf("%s (mode %04o)", credPath, perm))
+		}
+	}
+
+	followerEnv := FollowerEnvPath(configDir)
+	if info, err := os.Stat(followerEnv); err == nil {
+		perm := info.Mode().Perm()
+		if perm&0o077 != 0 {
+			record(docFail, "follower.env", fmt.Sprintf("%s has insecure mode %04o (expected 0600)", followerEnv, perm))
+		} else {
+			record(docPass, "follower.env", fmt.Sprintf("%s (mode %04o)", followerEnv, perm))
+		}
+	}
+
+	// Resolve servers & token
+	servers, token, _, _ := resolveClientServersAndToken(opts.Server, opts.Token, configDir)
+	if len(servers) == 0 && len(envMap) > 0 {
+		servers = ParseServerList(envMap["LLMMESH_PRIMARY_URL"])
+	}
+
+	// 2. Server reachability & auth check
+	var firstHealthy string
+	for _, srv := range servers {
+		st, code, err := FetchStatus(ctx, srv, token)
+		if err != nil {
+			if code == 401 {
+				record(docFail, "server "+srv, "unauthorized (HTTP 401)")
+			} else {
+				record(docFail, "server "+srv, err.Error())
+			}
+			continue
+		}
+		if st.AuthEnabled {
+			if _, stateCode, stateErr := FetchState(ctx, srv, token); stateErr != nil {
+				if stateCode == 401 {
+					record(docFail, "server "+srv, "Bearer auth check failed on /api/v1/state (HTTP 401)")
+				} else {
+					record(docFail, "server "+srv, stateErr.Error())
+				}
+				continue
+			}
+		}
+		roleTag := "primary"
+		if st.ReadOnly {
+			roleTag = "read-only follower"
+		}
+		detail := fmt.Sprintf("v%s host=%s (%s) nodes=%d/%d auth=%v",
+			st.Version, st.Hostname, roleTag, st.NodesOnline, st.NodesTotal, st.AuthEnabled)
+		if st.FollowLastSync != nil {
+			detail += fmt.Sprintf(" last_sync=%s", st.FollowLastSync.UTC().Format(time.RFC3339))
+		}
+		if st.FollowLastError != "" {
+			record(docWarn, "server "+srv, detail+" follow_last_error="+st.FollowLastError)
+		} else {
+			record(docPass, "server "+srv, detail)
+		}
+		if firstHealthy == "" {
+			firstHealthy = srv
+		}
+	}
+	if len(servers) == 0 {
+		record(docFail, "servers", "no servers configured (pass --server or run llmmesh init)")
+	}
+
+	// 3. Online nodes & detected contexts
+	if firstHealthy != "" {
+		views, _, err := FetchNodes(ctx, firstHealthy, token)
+		if err != nil {
+			record(docFail, "nodes", fmt.Sprintf("failed to list nodes from %s: %v", firstHealthy, err))
+		} else if len(views) == 0 {
+			record(docWarn, "nodes", "0 / 0 nodes registered")
+		} else {
+			online := 0
+			var ctxDetails []string
+			for _, v := range views {
+				if v.Snapshot != nil && v.Snapshot.Online {
+					online++
+					ctxVal := v.Snapshot.DetectedCtx
+					if ctxVal == 0 {
+						ctxVal = v.Node.Capabilities.ContextWindow
+					}
+					ctxDetails = append(ctxDetails, fmt.Sprintf("%s=%dk", v.Node.ID, ctxVal/1024))
+				}
+			}
+			detail := fmt.Sprintf("%d / %d online", online, len(views))
+			if len(ctxDetails) > 0 {
+				detail += " (" + strings.Join(ctxDetails, ", ") + ")"
+			}
+			switch {
+			case online == 0:
+				record(docFail, "nodes", detail)
+			case online < len(views):
+				record(docWarn, "nodes", detail)
+			default:
+				record(docPass, "nodes", detail)
+			}
+		}
+	}
+
+	// 4. OMP extension presence & static models.yml collision check
+	agentDirs := resolveAgentDirs(opts.OMPDir)
+	for _, dir := range agentDirs {
+		extPath := filepath.Join(dir, "extensions", "llmmesh", "index.ts")
+		if _, err := os.Stat(extPath); err != nil {
+			record(docWarn, "omp-extension", fmt.Sprintf("missing %s (run: llmmesh connect omp)", extPath))
+		} else {
+			record(docPass, "omp-extension", extPath)
+		}
+		if conflicts := DetectStaticModelsYMLProviders(dir); len(conflicts) > 0 {
+			record(docWarn, "models.yml", fmt.Sprintf("%s defines static provider(s) [%s]", filepath.Join(dir, "models.yml"), strings.Join(conflicts, ", ")))
+		}
+	}
+
+	extCfgPath := OMPExtensionConfigPath(configDir)
+	if info, err := os.Stat(extCfgPath); err == nil {
+		perm := info.Mode().Perm()
+		if perm&0o077 != 0 {
+			record(docFail, "omp-extension.json", fmt.Sprintf("%s has insecure mode %04o (expected 0600)", extCfgPath, perm))
+		} else {
+			record(docPass, "omp-extension.json", fmt.Sprintf("%s (mode %04o)", extCfgPath, perm))
+		}
+	} else {
+		record(docWarn, "omp-extension.json", fmt.Sprintf("missing %s (run: llmmesh connect omp)", extCfgPath))
+	}
+
+	fmt.Fprintf(stdout, "\nsummary: %d fail, %d warn\n", failCount, warnCount)
+	if failCount > 0 {
+		return fmt.Errorf("doctor reported %d failure(s)", failCount)
+	}
+	return nil
+}
