@@ -70,18 +70,35 @@ func AutostartPath(cfg AutostartConfig) (string, error) {
 	}
 }
 
+func autostartArgs(extra []string) []string {
+	out := make([]string, 0, len(extra)+1)
+	hasNoBrowser := false
+	for _, a := range extra {
+		if a == "--no-browser" {
+			hasNoBrowser = true
+		}
+		out = append(out, a)
+	}
+	if !hasNoBrowser {
+		out = append(out, "--no-browser")
+	}
+	return out
+}
+
 // RenderAutostart returns the target path and file contents for login autostart.
+// Always includes --no-browser so login/reboot starts quietly in the menu bar / tray.
 func RenderAutostart(cfg AutostartConfig) (string, string, error) {
 	cfg = cfg.normalize()
 	target, err := AutostartPath(cfg)
 	if err != nil {
 		return "", "", err
 	}
+	args := autostartArgs(cfg.Args)
 
 	switch cfg.GOOS {
 	case "darwin":
 		var argLines strings.Builder
-		allArgs := append([]string{cfg.Executable}, cfg.Args...)
+		allArgs := append([]string{cfg.Executable}, args...)
 		for _, a := range allArgs {
 			var esc bytes.Buffer
 			_ = xml.EscapeText(&esc, []byte(a))
@@ -116,7 +133,7 @@ func RenderAutostart(cfg AutostartConfig) (string, string, error) {
 		return target, content, nil
 
 	case "linux":
-		execParts := quoteDesktopExec(append([]string{cfg.Executable}, cfg.Args...))
+		execParts := quoteDesktopExec(append([]string{cfg.Executable}, args...))
 		content := fmt.Sprintf(`[Desktop Entry]
 Type=Application
 Name=llmmesh
