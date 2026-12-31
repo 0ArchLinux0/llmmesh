@@ -4,7 +4,7 @@ COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo "dev")
 DATE    ?= $(shell date -u +"%Y-%m-%dT%H:%M:%SZ")
 LDFLAGS := -s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE)
 
-.PHONY: all build build-all test test-race vet fmt cross-compile check clean
+.PHONY: all build build-all build-desktop test test-race vet fmt cross-compile check clean
 
 all: check build
 
@@ -24,6 +24,11 @@ fmt:
 	gofmt -s -w .
 
 build-all: cross-compile
+
+build-desktop:
+	@mkdir -p dist
+	cd desktop && CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "$(LDFLAGS)" -o ../dist/$(BINARY)-desktop-linux-amd64 .
+	@ls -lh dist/$(BINARY)-desktop-linux-amd64
 
 cross-compile:
 	@mkdir -p dist

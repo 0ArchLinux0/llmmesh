@@ -306,6 +306,10 @@ func runServe(args []string) error {
 	apiToken := fs.String("api-token", os.Getenv("LLMMESH_API_TOKEN"), "Bearer token protecting mutating endpoints (env: LLMMESH_API_TOKEN)")
 	requireAuthRead := fs.Bool("require-auth-read", envBool("LLMMESH_AUTH_READ"), "Also require Bearer token for GET /api/v1/* endpoints")
 	allowSecretExport := fs.Bool("allow-secret-export", envBool("LLMMESH_ALLOW_SECRET_EXPORT"), "Allow GET /api/v1/export/json?include_secrets=1 with valid Bearer auth (env: LLMMESH_ALLOW_SECRET_EXPORT)")
+	enableLocalSetupAPI := fs.Bool("enable-local-setup-api", envBool("LLMMESH_ENABLE_LOCAL_SETUP_API"), "Enable loopback-only GUI setup APIs (/api/v1/setup/*) and single-use bootstrap auth")
+	configDir := fs.String("config-dir", "", "Config directory for credentials.env and omp-extension.json")
+	ompDir := fs.String("omp-dir", "", "Override OMP agent directory for local setup APIs")
+	autostartDir := fs.String("autostart-dir", "", "Override OS autostart directory for local setup APIs")
 	enableMode := fs.Bool("enable-mode-control", envBool("LLMMESH_ENABLE_MODE_CONTROL"), "Enable opt-in allowlisted SSH systemctl mode switching")
 	readOnly := fs.Bool("read-only", envBool("LLMMESH_READ_ONLY"), "Disable state mutations (returns HTTP 405 on writes)")
 	followPrimary := fs.String("follow", os.Getenv("LLMMESH_FOLLOW_PRIMARY"), "Primary llmmesh URL to mirror state from (forces --read-only)")
@@ -334,17 +338,22 @@ func runServe(args []string) error {
 	})
 	modeCtrl := actions.NewController(*enableMode, nil)
 	srv := server.New(st, pr, modeCtrl, server.Config{
-		Version:           version,
-		Hostname:          *hostname,
-		APIToken:          strings.TrimSpace(*apiToken),
-		RequireAuthRead:   *requireAuthRead,
-		AllowSecretExport: *allowSecretExport,
-		ProbeInterval:     *probeInterval,
-		ReadOnly:          effectiveReadOnly,
-		FollowPrimary:     strings.TrimSpace(*followPrimary),
-		FollowInterval:    *followInterval,
-		FollowToken:       strings.TrimSpace(*followToken),
-		Logger:            logger,
+		Version:             version,
+		Hostname:            *hostname,
+		APIToken:            strings.TrimSpace(*apiToken),
+		RequireAuthRead:     *requireAuthRead,
+		AllowSecretExport:   *allowSecretExport,
+		EnableLocalSetupAPI: *enableLocalSetupAPI,
+		ConfigDir:           *configDir,
+		OMPDir:              *ompDir,
+		AutostartDir:        *autostartDir,
+		LocalListenAddr:     *listen,
+		ProbeInterval:       *probeInterval,
+		ReadOnly:            effectiveReadOnly,
+		FollowPrimary:       strings.TrimSpace(*followPrimary),
+		FollowInterval:      *followInterval,
+		FollowToken:         strings.TrimSpace(*followToken),
+		Logger:              logger,
 	})
 
 	if *apiToken == "" && !isLoopbackListen(*listen) {

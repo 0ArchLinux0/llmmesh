@@ -1,0 +1,73 @@
+package main
+
+import (
+	"flag"
+	"fmt"
+	"os"
+	"runtime"
+	"time"
+)
+
+var (
+	version = "0.3.0-dev"
+	commit  = "dev"
+	date    = "unknown"
+)
+
+func main() {
+	localListen := flag.String("local-listen", "127.0.0.1:8480", "Loopback UI listen address (hosts local setup APIs)")
+	dataDir := flag.String("data-dir", "", "Data directory for state.json")
+	configDir := flag.String("config-dir", "", "Config directory for credentials.env and omp-extension.json")
+	ompDir := flag.String("omp-dir", "", "Override OMP agent directory")
+	autostartDir := flag.String("autostart-dir", "", "Override OS autostart directory")
+	noTray := flag.Bool("no-tray", false, "Run without system tray icon (headless mode)")
+	noBrowser := flag.Bool("no-browser", false, "Do not auto-open dashboard on startup")
+	appWindow := flag.Bool("app-window", true, "Prefer chromeless Chromium --app window when opening dashboard")
+	printBootstrap := flag.Bool("print-bootstrap-url", false, "Print a single-use bootstrap dashboard URL to stdout on startup")
+	probeInterval := flag.Duration("probe-interval", 15*time.Second, "Background probe interval")
+	showVersion := flag.Bool("version", false, "Print version and exit")
+	flag.Parse()
+
+	if *showVersion {
+		fmt.Printf("llmmesh-desktop %s (commit=%s, built=%s, %s, %s/%s)\n",
+			version, commit, date, runtime.Version(), runtime.GOOS, runtime.GOARCH)
+		return
+	}
+
+	app, err := NewDesktopApp(AppOptions{
+		Version:       version,
+		LocalListen:   *localListen,
+		DataDir:       *dataDir,
+		ConfigDir:     *configDir,
+		OMPDir:        *ompDir,
+		AutostartDir:  *autostartDir,
+		ProbeInterval: *probeInterval,
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(1)
+	}
+	if err := app.Start(); err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(1)
+	}
+
+	if *printBootstrap {
+		if u, err := app.DashboardBootstrapURL(); err == nil {
+			fmt.Println(u)
+		}
+	}
+
+	openOnStart := !*noBrowser
+	if *noTray {
+		if openOnStart {
+			if u, err := app.DashboardBootstrapURL(); err == nil {
+				_ = OpenDashboard(u, *appWindow)
+			}
+		}
+		waitForSignal(app)
+		return
+	}
+
+	runWithTray(app, openOnStart, *appWindow)
+}
