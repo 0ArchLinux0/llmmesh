@@ -56,6 +56,8 @@ func main() {
 		err = runInvite(args)
 	case "join":
 		err = runJoin(args)
+	case "pair":
+		err = runPair(args)
 	case "connect":
 		err = runConnect(args)
 	case "doctor":
@@ -98,7 +100,8 @@ Commands:
   init         Bootstrap a Primary node (auto-detect IP, generate 0600 credentials, scan local LLMs)
   invite       Print a compact invite token and copy-ready join commands
   join         Join an existing Primary as a read-only Follower or register a local Worker node
-  connect      Install embedded OMP extension or print env/python/curl client snippets
+  pair         Pair with a Primary Hub using a 6-digit one-time PIN (GUI Approve/Deny)
+  connect      Install OMP/OpenCode integrations or print env/python/curl client snippets
   doctor       Check credentials, reachability, auth, nodes, and OMP extension health
   serve        Start the HTTP REST API, offline web dashboard, and background prober
   sync         Generate or merge host-aware client configs (Oh My Pi models.yml or JSON SDK)
@@ -215,6 +218,54 @@ func runJoin(args []string) error {
 	}, os.Stdout, os.Stderr)
 }
 
+func runPair(args []string) error {
+	fs := flag.NewFlagSet("pair", flag.ContinueOnError)
+	mode := fs.String("mode", "client", "Pairing mode: client, worker, or follower")
+	configDir := fs.String("config-dir", "", "Config directory for credentials.env / omp-extension.json")
+	dataDir := fs.String("data-dir", "", "Data directory for state.json (follower mode)")
+	bind := fs.String("bind", "auto", "Bind mode: auto, tailscale, lan, loopback, or explicit IP")
+	unsafeBindAll := fs.Bool("unsafe-bind-all", false, "Allow binding 0.0.0.0 / :: explicitly")
+	port := fs.Int("port", 8480, "Follower HTTP listen port")
+	workerPort := fs.Int("worker-port", 0, "Local LLM worker port (auto-scanned if omitted)")
+	nodeID := fs.String("node-id", "", "Node ID when registering a worker")
+	role := fs.String("role", "", "Optional role ID to bind to the registered worker")
+	backend := fs.String("backend", "auto", "Worker backend hint: auto|llamacpp|omlx|vllm|ollama|openai")
+	apiKeyEnv := fs.String("api-key-env", "", "Worker API key env var name (sets auth_mode=bearer)")
+	workerAPIKey := fs.String("worker-api-key", os.Getenv("LLMMESH_WORKER_API_KEY"), "Inline worker Bearer API key (env: LLMMESH_WORKER_API_KEY)")
+	deviceName := fs.String("device-name", "", "Friendly device name shown on Primary approval card")
+	installService := fs.Bool("install-service", false, "Install user-level Follower systemd/launchd service")
+	systemService := fs.Bool("system", false, "Install system-level service instead of user-level")
+	dryRun := fs.Bool("dry-run", false, "Preview service unit or worker payload without applying changes")
+	hostname := fs.String("hostname", defaultHostname(), "Override local hostname")
+	if err := fs.Parse(reorderFlagArgs(fs, args)); err != nil {
+		return err
+	}
+	if fs.NArg() < 2 {
+		return errors.New("usage: llmmesh pair <primary_url> <6-digit-pin> [--mode client|worker|follower]")
+	}
+	return setup.RunPair(context.Background(), setup.PairOptions{
+		PrimaryURL:     fs.Arg(0),
+		PIN:            fs.Arg(1),
+		Mode:           *mode,
+		ConfigDir:      *configDir,
+		DataDir:        *dataDir,
+		Bind:           *bind,
+		UnsafeBindAll:  *unsafeBindAll,
+		Port:           *port,
+		WorkerPort:     *workerPort,
+		NodeID:         *nodeID,
+		Role:           *role,
+		Backend:        *backend,
+		APIKeyEnv:      *apiKeyEnv,
+		WorkerAPIKey:   *workerAPIKey,
+		DeviceName:     *deviceName,
+		InstallService: *installService,
+		System:         *systemService,
+		DryRun:         *dryRun,
+		Hostname:       *hostname,
+	}, os.Stdout, os.Stderr)
+}
+
 func runConnect(args []string) error {
 	fs := flag.NewFlagSet("connect", flag.ContinueOnError)
 	serverURL := fs.String("server", "", "Comma-separated llmmesh server URLs (defaults to credentials.env)")
@@ -223,6 +274,8 @@ func runConnect(args []string) error {
 	transport := fs.String("transport", "auto", "Transport preference: tailscale, lan, or auto")
 	shell := fs.String("shell", "bash", "Shell syntax for env target: bash, zsh, or fish")
 	ompDir := fs.String("omp-dir", "", "Override OMP agent directory (writes only to this directory)")
+	openCodeConfig := fs.String("opencode-config", "", "Override OpenCode config path (default: ~/.config/opencode/opencode.json)")
+	includeSecrets := fs.Bool("include-secrets", false, "Embed resolved worker Bearer API keys in opencode.json (sets mode 0600)")
 	dryRun := fs.Bool("dry-run", false, "Print planned paths and token-masked JSON without modifying disk")
 	if err := fs.Parse(reorderFlagArgs(fs, args)); err != nil {
 		return err
@@ -232,14 +285,16 @@ func runConnect(args []string) error {
 		target = fs.Arg(0)
 	}
 	return setup.RunConnect(setup.ConnectOptions{
-		Target:    target,
-		Server:    *serverURL,
-		Token:     *token,
-		ConfigDir: *configDir,
-		Transport: *transport,
-		Shell:     *shell,
-		OMPDir:    *ompDir,
-		DryRun:    *dryRun,
+		Target:         target,
+		Server:         *serverURL,
+		Token:          *token,
+		ConfigDir:      *configDir,
+		Transport:      *transport,
+		Shell:          *shell,
+		OMPDir:         *ompDir,
+		OpenCodeConfig: *openCodeConfig,
+		IncludeSecrets: *includeSecrets,
+		DryRun:         *dryRun,
 	}, os.Stdout, os.Stderr)
 }
 
@@ -249,14 +304,16 @@ func runDoctor(args []string) error {
 	token := fs.String("token", "", "Bearer API token (defaults to credentials.env)")
 	configDir := fs.String("config-dir", "", "Config directory containing credentials.env")
 	ompDir := fs.String("omp-dir", "", "Override OMP agent directory to inspect")
+	openCodeConfig := fs.String("opencode-config", "", "Override OpenCode config path to inspect")
 	if err := fs.Parse(reorderFlagArgs(fs, args)); err != nil {
 		return err
 	}
 	return setup.RunDoctor(context.Background(), setup.DoctorOptions{
-		Server:    *serverURL,
-		Token:     *token,
-		ConfigDir: *configDir,
-		OMPDir:    *ompDir,
+		Server:         *serverURL,
+		Token:          *token,
+		ConfigDir:      *configDir,
+		OMPDir:         *ompDir,
+		OpenCodeConfig: *openCodeConfig,
 	}, os.Stdout)
 }
 

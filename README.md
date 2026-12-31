@@ -55,10 +55,23 @@ llmmesh init --install-service
 LLMMESH_INVITE="llmmesh_inv1_..." llmmesh join --mode follower --install-service
 LLMMESH_INVITE="llmmesh_inv1_..." llmmesh join --mode worker
 
-# 3. Connect Oh My Pi (uses the embedded extension — no repo clone needed) & verify cluster health
+# 3. Connect Oh My Pi or OpenCode (non-destructive merge, zero-proxy direct endpoints) & verify cluster health
 llmmesh connect omp
+llmmesh connect opencode --include-secrets
 llmmesh doctor
 ```
+
+### Option B: 6-Digit One-Time Device Pairing (Zero Token Copy-Paste)
+
+On the Primary Hub GUI, click **`+ Pair Device`** to display a 120-second one-time 6-digit PIN (`482-917`). On the joining machine:
+
+- **Desktop GUI:** Open `Setup Wizard -> Join Existing Cluster`, enter the Primary Hub address and 6-digit code, choose `Client Only`, `Worker`, or `Follower`, and click **Approve** on the Primary Hub.
+- **CLI:** `llmmesh pair http://<primary-tailscale-ip>:8480 482-917 --mode client` (or `worker` / `follower`).
+
+**Transport Security Guard:**
+- `share_worker_keys` (automatic sync of worker Bearer API keys) is permitted **only** over encrypted/trusted transports: **Tailscale** (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`), **HTTPS/TLS** (direct TLS or loopback reverse proxy with `X-Forwarded-Proto: https`), or **loopback** (`127.0.0.1` / `::1`).
+- Plaintext non-Tailscale LAN HTTP blocks worker key sharing with HTTP `403`.
+- Plaintext **public** HTTP blocks credential transfer entirely with HTTP `403` and displays an explicit warning requiring Tailscale or HTTPS/TLS.
 
 > Preview service files without writing to disk or calling `systemctl`/`launchctl` by adding `--dry-run`.
 
@@ -240,7 +253,8 @@ Instead of running a background sync daemon, install [`integrations/omp-extensio
 | `llmmesh init` | Bootstrap Primary: detect IP, generate `0600` `credentials.env`, scan local LLM ports, optional user-level service | `--bind`, `--port`, `--data-dir`, `--config-dir`, `--scan`, `--extra-ports`, `--token`, `--install-service`, `--system`, `--dry-run`, `--force` |
 | `llmmesh invite` | Print compact `llmmesh_inv1_...` invite token and copy-ready Follower/Worker join commands | `--config-dir`, `--primary`, `--token`, `--env-safe` |
 | `llmmesh join [invite]` | Onboard as read-only Follower or register a local Worker node on Primary | `--mode (follower\|worker)`, `--invite-file`, `--primary`, `--token`, `--bind`, `--port`, `--worker-port`, `--node-id`, `--role`, `--backend`, `--api-key-env`, `--worker-api-key`, `--install-service`, `--dry-run` |
-| `llmmesh connect <target>` | Install embedded OMP extension or emit `env`/`python`/`curl` zero-proxy snippets | `omp\|env\|python\|curl`, `--server`, `--token`, `--config-dir`, `--transport`, `--shell`, `--omp-dir`, `--dry-run` |
+| `llmmesh pair <primary_url> <pin>` | Pair using a 6-digit one-time PIN with GUI Approve/Deny on Primary | `--mode (client\|worker\|follower)`, `--device-name`, `--worker-port`, `--node-id`, `--role`, `--bind`, `--port`, `--install-service` |
+| `llmmesh connect <target>` | Install OMP/OpenCode integrations or emit `env`/`python`/`curl` zero-proxy snippets | `omp\|opencode\|env\|python\|curl`, `--server`, `--token`, `--config-dir`, `--transport`, `--shell`, `--omp-dir`, `--opencode-config`, `--include-secrets`, `--dry-run` |
 | `llmmesh doctor` | Verify `0600` credentials, server reachability/auth, node contexts, and OMP extension health | `--server`, `--token`, `--config-dir`, `--omp-dir` |
 | `llmmesh serve` | Run REST API, embedded UI, background prober, and optional Follower mirror | `--listen`, `--data-dir`, `--probe-interval`, `--probe-timeout`, `--api-token`, `--require-auth-read`, `--allow-secret-export`, `--enable-mode-control`, `--read-only`, `--follow`, `--follow-interval`, `--follow-token`, `--hostname` / `--host` |
 | `llmmesh sync` | Generate/merge host-aware OMP YAML or JSON SDK manifest (multi-server failover) | `--target (omp\|json)`, `--output`, `--server url1,url2`, `--token`, `--hostname` / `--host`, `--transport (auto\|lan\|tailscale)`, `--dry-run` |

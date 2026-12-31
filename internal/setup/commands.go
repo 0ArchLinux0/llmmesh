@@ -74,22 +74,25 @@ type JoinOptions struct {
 
 // ConnectOptions configures `llmmesh connect <target>`.
 type ConnectOptions struct {
-	Target    string // omp | env | python | curl
-	Server    string
-	Token     string
-	ConfigDir string
-	Transport string
-	Shell     string // bash | zsh | fish
-	OMPDir    string
-	DryRun    bool
+	Target         string // omp | opencode | env | python | curl
+	Server         string
+	Token          string
+	ConfigDir      string
+	Transport      string
+	Shell          string // bash | zsh | fish
+	OMPDir         string
+	OpenCodeConfig string
+	IncludeSecrets bool
+	DryRun         bool
 }
 
 // DoctorOptions configures `llmmesh doctor`.
 type DoctorOptions struct {
-	Server    string
-	Token     string
-	ConfigDir string
-	OMPDir    string
+	Server         string
+	Token          string
+	ConfigDir      string
+	OMPDir         string
+	OpenCodeConfig string
 }
 
 func formatVersion(v string) string {
@@ -879,6 +882,29 @@ func ConnectOMP(opts ConnectOptions) (ConnectOMPResult, error) {
 	if err != nil {
 		return res, err
 	}
+	// Auto-fill missing *_API_KEY entries from local credentials.env into node_api_keys
+	// while strictly preserving any existing node_api_keys entries.
+	if credEnv, cErr := ReadEnvFile(CredentialsPath(configDir)); cErr == nil && len(credEnv) > 0 {
+		nak, ok := merged["node_api_keys"].(map[string]any)
+		if !ok || nak == nil {
+			nak = make(map[string]any)
+		}
+		added := false
+		for k, v := range credEnv {
+			kk := strings.TrimSpace(k)
+			vv := strings.TrimSpace(v)
+			if vv == "" || kk == "LLMMESH_API_TOKEN" || !strings.HasSuffix(strings.ToUpper(kk), "_API_KEY") {
+				continue
+			}
+			if existing, exists := nak[kk]; !exists || strings.TrimSpace(fmt.Sprint(existing)) == "" {
+				nak[kk] = vv
+				added = true
+			}
+		}
+		if added {
+			merged["node_api_keys"] = nak
+		}
+	}
 
 	for _, dir := range dirs {
 		if conflicts := DetectStaticModelsYMLProviders(dir); len(conflicts) > 0 {
@@ -913,7 +939,7 @@ func ConnectOMP(opts ConnectOptions) (ConnectOMPResult, error) {
 func RunConnect(opts ConnectOptions, stdout, stderr io.Writer) error {
 	target := strings.ToLower(strings.TrimSpace(opts.Target))
 	if target == "" {
-		return errors.New("connect target is required (omp, env, python, or curl)")
+		return errors.New("connect target is required (omp, opencode, env, python, or curl)")
 	}
 	configDir, err := resolveAbsConfigDir(opts.ConfigDir)
 	if err != nil {
@@ -971,6 +997,33 @@ func RunConnect(opts ConnectOptions, stdout, stderr io.Writer) error {
 			fmt.Fprintf(stdout, "wrote OMP extension -> %s\n", p)
 		}
 		fmt.Fprintf(stdout, "wrote OMP config -> %s (0600)\n", res.ConfigPath)
+		return nil
+
+	case "opencode":
+		res, err := ConnectOpenCode(context.Background(), opts)
+		if err != nil {
+			return err
+		}
+		for _, w := range res.Warnings {
+			fmt.Fprintf(stderr, "warning: %s\n", w)
+		}
+		prefix := ""
+		if opts.DryRun {
+			prefix = "[dry-run] would write "
+		} else {
+			prefix = "wrote "
+		}
+		modeLabel := "0644"
+		if res.HasSecrets {
+			modeLabel = "0600"
+		}
+		fmt.Fprintf(stdout, "%sOpenCode config (%s) -> %s (mode %s, %d provider(s))\n", prefix, res.SchemaFormat, res.ConfigPath, modeLabel, len(res.Providers))
+		for _, p := range res.Providers {
+			fmt.Fprintf(stdout, "  - %s -> %s (%s, %dk ctx, auth=%s)\n", p.ProviderKey, p.BaseURL, strings.Join(p.Models, ","), p.ContextWindow/1024, p.AuthSource)
+		}
+		if len(res.PrunedProviders) > 0 {
+			fmt.Fprintf(stdout, "  pruned stale: %s\n", strings.Join(res.PrunedProviders, ", "))
+		}
 		return nil
 
 	case "env":
@@ -1038,7 +1091,7 @@ print(f"direct zero-proxy endpoint: {role['base_url']} model={role['model']}")
 		return nil
 
 	default:
-		return fmt.Errorf("unsupported connect target %q (must be omp, env, python, or curl)", opts.Target)
+		return fmt.Errorf("unsupported connect target %q (must be omp, opencode, env, python, or curl)", opts.Target)
 	}
 }
 
@@ -1225,6 +1278,50 @@ func RunDoctorReport(ctx context.Context, opts DoctorOptions) (DoctorReport, err
 		}
 	} else {
 		record(docWarn, "omp-extension.json", fmt.Sprintf("missing %s (run: llmmesh connect omp)", extCfgPath))
+	}
+
+	// 5. Informational OpenCode check (only when opencode.json contains llmmesh-* providers)
+	if ocPath, ocErr := ResolveOpenCodeConfigPath(opts.OpenCodeConfig); ocErr == nil {
+		if info, err := os.Stat(ocPath); err == nil {
+			if raw, rErr := os.ReadFile(ocPath); rErr == nil {
+				var ocDoc map[string]any
+				if jErr := json.Unmarshal(raw, &ocDoc); jErr == nil {
+					provs, _ := ocDoc["providers"].(map[string]any)
+					if provs == nil {
+						provs, _ = ocDoc["provider"].(map[string]any)
+					}
+					var llmProvs []string
+					hasLiteralKey := false
+					for pk, pv := range provs {
+						if !strings.HasPrefix(pk, "llmmesh-") {
+							continue
+						}
+						llmProvs = append(llmProvs, pk)
+						if pm, ok := pv.(map[string]any); ok {
+							for _, cfgKey := range []string{"settings", "options"} {
+								if sObj, ok := pm[cfgKey].(map[string]any); ok {
+									if ak, ok := sObj["apiKey"].(string); ok {
+										ak = strings.TrimSpace(ak)
+										if ak != "" && ak != "not-needed" && !strings.HasPrefix(ak, "{env:") {
+											hasLiteralKey = true
+										}
+									}
+								}
+							}
+						}
+					}
+					if len(llmProvs) > 0 {
+						sort.Strings(llmProvs)
+						perm := info.Mode().Perm()
+						if hasLiteralKey && perm&0o077 != 0 {
+							record(docFail, "opencode", fmt.Sprintf("%s embeds worker key(s) with insecure mode %04o (expected 0600)", ocPath, perm))
+						} else {
+							record(docPass, "opencode", fmt.Sprintf("%s (%d provider(s), mode %04o)", ocPath, len(llmProvs), perm))
+						}
+					}
+				}
+			}
+		}
 	}
 
 	return report, nil

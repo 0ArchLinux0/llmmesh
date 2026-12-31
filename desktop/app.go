@@ -25,9 +25,10 @@ type AppOptions struct {
 	Version       string
 	LocalListen   string
 	DataDir       string
-	ConfigDir     string
-	OMPDir        string
-	AutostartDir  string
+	ConfigDir          string
+	OMPDir             string
+	OpenCodeConfigPath string
+	AutostartDir       string
 	ProbeInterval time.Duration
 	Hostname      string
 	Logger        *slog.Logger
@@ -141,6 +142,7 @@ func NewDesktopApp(opts AppOptions) (*DesktopApp, error) {
 		Initialized:         &initialized,
 		ConfigDir:           cfgDir,
 		OMPDir:              opts.OMPDir,
+		OpenCodeConfigPath:  opts.OpenCodeConfigPath,
 		AutostartDir:        opts.AutostartDir,
 		DesktopExecutable:   exe,
 		LocalListenAddr:     opts.LocalListen,
