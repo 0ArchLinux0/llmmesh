@@ -52,6 +52,7 @@ type Config struct {
 	Initialized            *bool
 	ConfigDir              string
 	OMPDir                 string
+	OpenCodeConfigPath     string
 	AutostartDir           string
 	DesktopExecutable      string
 	DesktopArgs            []string
@@ -140,6 +141,7 @@ type Server struct {
 	nonceMu sync.Mutex
 	nonces  map[string]time.Time
 	nowFn   func() time.Time
+	pair    *pairingManager
 }
 
 // New constructs a Server ready to mount on an http.Server or httptest.Server.
@@ -218,6 +220,7 @@ func New(st *store.Store, pr *prober.Prober, modes *actions.Controller, cfg Conf
 		clusterListenAddr: strings.TrimSpace(cfg.ClusterListenAddr),
 		nonces:            make(map[string]time.Time),
 		nowFn:             time.Now,
+		pair:              newPairingManager(),
 	}
 	s.handler = s.buildRouter()
 	return s
@@ -597,10 +600,22 @@ func (s *Server) buildRouter() http.Handler {
 	mux.HandleFunc("POST /api/v1/setup/init-primary", s.requireLocalSetupAPI(false, s.handleSetupInitPrimary))
 	mux.HandleFunc("POST /api/v1/setup/join", s.requireLocalSetupAPI(false, s.handleSetupJoin))
 	mux.HandleFunc("GET /api/v1/setup/invite", s.requireLocalSetupAPI(false, s.handleSetupInvite))
+	mux.HandleFunc("POST /api/v1/setup/pair-request", s.requireLocalSetupAPI(false, s.handleSetupPairRequest))
+	mux.HandleFunc("POST /api/v1/setup/pair-complete", s.requireLocalSetupAPI(false, s.handleSetupPairComplete))
 	mux.HandleFunc("POST /api/v1/setup/connect/omp", s.requireLocalSetupAPI(false, s.handleSetupConnectOMP))
+	mux.HandleFunc("POST /api/v1/setup/connect/opencode", s.requireLocalSetupAPI(false, s.handleSetupConnectOpenCode))
 	mux.HandleFunc("GET /api/v1/setup/doctor", s.requireLocalSetupAPI(false, s.handleSetupDoctor))
 	mux.HandleFunc("GET /api/v1/setup/autostart", s.requireLocalSetupAPI(false, s.handleSetupGetAutostart))
 	mux.HandleFunc("POST /api/v1/setup/autostart", s.requireLocalSetupAPI(false, s.handleSetupSetAutostart))
+
+	// Option B 6-digit pairing handshake (Primary only; read-only Follower returns 405)
+	mux.HandleFunc("POST /api/v1/pair/start", s.requireWritable(s.handlePairStart))
+	mux.HandleFunc("POST /api/v1/pair/request", s.requireWritable(s.handlePairRequest))
+	mux.HandleFunc("GET /api/v1/pair/status", s.requireWritable(s.handlePairStatus))
+	mux.HandleFunc("POST /api/v1/pair/approve", s.requireWritable(s.handlePairApprove))
+	mux.HandleFunc("POST /api/v1/pair/deny", s.requireWritable(s.handlePairDeny))
+	mux.HandleFunc("POST /api/v1/pair/cancel", s.requireWritable(s.handlePairCancel))
+	mux.HandleFunc("POST /api/v1/pair/claim", s.requireWritable(s.handlePairClaim))
 
 	// Control plane status, HA state export, & cluster probe
 	mux.HandleFunc("GET /api/v1/status", s.handleStatus)
@@ -659,6 +674,11 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		// Pairing request and claim are self-authenticated by 6-digit PIN (+ rate limit) or 256-bit claim_secret.
+		if r.URL.Path == "/api/v1/pair/request" || r.URL.Path == "/api/v1/pair/claim" {
+			next.ServeHTTP(w, r)
+			return
+		}
 		token := s.APIToken()
 		if token == "" {
 			next.ServeHTTP(w, r)
@@ -670,9 +690,9 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 			return
 		}
 		isMutating := r.Method != http.MethodGet && r.Method != http.MethodHead && r.Method != http.MethodOptions
-		// GET /api/v1/state exposes full static topology (including mode_control & auth metadata)
+		// GET /api/v1/state and /api/v1/pair/status expose sensitive topology / PIN metadata
 		// and MUST always require Bearer auth whenever LLMMESH_API_TOKEN is configured.
-		isProtectedState := r.URL.Path == "/api/v1/state"
+		isProtectedState := r.URL.Path == "/api/v1/state" || r.URL.Path == "/api/v1/pair/status"
 		if !isMutating && !isProtectedState && !s.cfg.RequireAuthRead {
 			next.ServeHTTP(w, r)
 			return

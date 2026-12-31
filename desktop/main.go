@@ -21,6 +21,7 @@ func main() {
 	dataDir := flag.String("data-dir", "", "Data directory for state.json")
 	configDir := flag.String("config-dir", "", "Config directory for credentials.env and omp-extension.json")
 	ompDir := flag.String("omp-dir", "", "Override OMP agent directory")
+	openCodeConfig := flag.String("opencode-config", "", "Override OpenCode config path (default: ~/.config/opencode/opencode.json)")
 	autostartDir := flag.String("autostart-dir", "", "Override OS autostart directory")
 	noTray := flag.Bool("no-tray", false, "Run without system tray icon (headless mode)")
 	noBrowser := flag.Bool("no-browser", false, "Do not auto-open dashboard on startup")
@@ -39,13 +40,14 @@ func main() {
 	}
 
 	app, err := NewDesktopApp(AppOptions{
-		Version:       resolvedVersion,
-		LocalListen:   *localListen,
-		DataDir:       *dataDir,
-		ConfigDir:     *configDir,
-		OMPDir:        *ompDir,
-		AutostartDir:  *autostartDir,
-		ProbeInterval: *probeInterval,
+		Version:            resolvedVersion,
+		LocalListen:        *localListen,
+		DataDir:            *dataDir,
+		ConfigDir:          *configDir,
+		OMPDir:             *ompDir,
+		OpenCodeConfigPath: *openCodeConfig,
+		AutostartDir:       *autostartDir,
+		ProbeInterval:      *probeInterval,
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)

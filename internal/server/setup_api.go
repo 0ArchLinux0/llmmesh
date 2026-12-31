@@ -769,6 +769,288 @@ func (s *Server) handleSetupInvite(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
+func (s *Server) handleSetupPairRequest(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		PrimaryURL    string `json:"primary_url"`
+		PIN           string `json:"pin"`
+		DeviceName    string `json:"device_name"`
+		RequestedMode string `json:"requested_mode"`
+		WorkerPort    int    `json:"worker_port"`
+	}
+	if err := decodeJSONBody(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	primaryURL := strings.TrimRight(strings.TrimSpace(req.PrimaryURL), "/")
+	if primaryURL == "" {
+		writeError(w, http.StatusBadRequest, "primary_url is required")
+		return
+	}
+	if !strings.HasPrefix(primaryURL, "http://") && !strings.HasPrefix(primaryURL, "https://") {
+		primaryURL = "http://" + primaryURL
+	}
+	deviceName := strings.TrimSpace(req.DeviceName)
+	if deviceName == "" {
+		deviceName = s.cfg.Hostname
+	}
+	res, code, err := setup.SubmitPairRequest(r.Context(), primaryURL, req.PIN, deviceName, req.RequestedMode, req.WorkerPort)
+	if err != nil {
+		status := code
+		if status < 400 || status > 599 {
+			status = http.StatusBadGateway
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"primary_url":              primaryURL,
+		"request_id":               res.RequestID,
+		"claim_secret":             res.ClaimSecret,
+		"status":                   res.Status,
+		"expires_at":               res.ExpiresAt,
+		"transport":                res.Transport,
+		"encrypted_transport":      res.EncryptedTransport,
+		"plaintext_public_warning": res.PlaintextPublicWarning,
+	})
+}
+
+func (s *Server) handleSetupPairComplete(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		PrimaryURL       string `json:"primary_url"`
+		RequestID        string `json:"request_id"`
+		ClaimSecret      string `json:"claim_secret"`
+		Mode             string `json:"mode"` // worker | follower | client
+		WorkerPort       int    `json:"worker_port"`
+		NodeID           string `json:"node_id"`
+		RoleAlias        string `json:"role_alias"`
+		Backend          string `json:"backend"`
+		WorkerAPIKey     string `json:"worker_api_key"`
+		APIKeyEnv        string `json:"api_key_env"`
+		BindIP           string `json:"bind_ip"`
+		Port             int    `json:"port"`
+		InstallAutostart bool   `json:"install_autostart"`
+	}
+	if err := decodeJSONBody(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	primaryURL := strings.TrimRight(strings.TrimSpace(req.PrimaryURL), "/")
+	if primaryURL == "" || strings.TrimSpace(req.RequestID) == "" || strings.TrimSpace(req.ClaimSecret) == "" {
+		writeError(w, http.StatusBadRequest, "primary_url, request_id, and claim_secret are required")
+		return
+	}
+	if !strings.HasPrefix(primaryURL, "http://") && !strings.HasPrefix(primaryURL, "https://") {
+		primaryURL = "http://" + primaryURL
+	}
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode == "" {
+		mode = "client"
+	}
+	if mode != "worker" && mode != "follower" && mode != "client" {
+		writeError(w, http.StatusBadRequest, "mode must be worker, follower, or client")
+		return
+	}
+
+	claim, code, err := setup.PollPairClaimOnce(r.Context(), primaryURL, req.RequestID, req.ClaimSecret)
+	if err != nil {
+		status := code
+		if status < 400 || status > 599 {
+			status = http.StatusBadGateway
+		}
+		writeError(w, status, err.Error())
+		return
+	}
+	if code == http.StatusAccepted || claim.Status == "pending" {
+		writeJSON(w, http.StatusAccepted, map[string]any{"status": "pending"})
+		return
+	}
+
+	effectivePrimary := strings.TrimRight(strings.TrimSpace(claim.PrimaryURL), "/")
+	if effectivePrimary == "" {
+		effectivePrimary = primaryURL
+	}
+	configDir, err := s.effectiveConfigDir()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	if err := setup.PersistPairedCredentials(configDir, effectivePrimary, effectivePrimary, claim.APIToken, claim.WorkerKeys); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
+	if mode == "client" {
+		if req.InstallAutostart {
+			if _, err := setup.SetAutostart(s.autostartConfig(), true); err != nil {
+				writeError(w, http.StatusInternalServerError, err.Error())
+				return
+			}
+		}
+		s.SetAPIToken(claim.APIToken)
+		s.stateMu.Lock()
+		s.initialized = true
+		s.primaryURL = effectivePrimary
+		s.stateMu.Unlock()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"status":             "approved",
+			"mode":               "client",
+			"initialized":        true,
+			"primary_url":        effectivePrimary,
+			"session_token":      claim.APIToken,
+			"synced_worker_keys": len(claim.WorkerKeys),
+		})
+		return
+	}
+
+	var followerBindIP string
+	var followerListenPort int
+	var followerListenAddr string
+	if mode == "follower" {
+		followerListenPort = req.Port
+		if followerListenPort == 0 {
+			followerListenPort = 8480
+		}
+		if followerListenPort < 1 || followerListenPort > 65535 {
+			writeError(w, http.StatusBadRequest, "port must be 1..65535")
+			return
+		}
+		bindMode := strings.TrimSpace(req.BindIP)
+		if bindMode == "" {
+			bindMode = "auto"
+		}
+		followerBindIP, _, err = setup.ResolveBindAddress(bindMode, setup.DetectLocalNetwork(), false)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		var avail bool
+		var errMsg string
+		avail, _, followerListenAddr, errMsg = s.probeBindPort(followerBindIP, followerListenPort)
+		if !avail {
+			writeError(w, http.StatusConflict, fmt.Sprintf("follower listen address %s is already in use: %s", followerListenAddr, errMsg))
+			return
+		}
+	}
+
+	var outBuf strings.Builder
+	err = setup.RunJoin(r.Context(), setup.JoinOptions{
+		Primary:      effectivePrimary,
+		Token:        claim.APIToken,
+		Mode:         mode,
+		ConfigDir:    configDir,
+		DataDir:      s.store.DataDir(),
+		Bind:         followerBindIP,
+		Port:         followerListenPort,
+		WorkerPort:   req.WorkerPort,
+		NodeID:       req.NodeID,
+		Role:         req.RoleAlias,
+		Backend:      req.Backend,
+		APIKeyEnv:    req.APIKeyEnv,
+		WorkerAPIKey: req.WorkerAPIKey,
+		Hostname:     s.cfg.Hostname,
+	}, &outBuf, &outBuf)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if req.InstallAutostart {
+		if _, err := setup.SetAutostart(s.autostartConfig(), true); err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+	}
+
+	s.SetAPIToken(claim.APIToken)
+	s.stateMu.Lock()
+	s.initialized = true
+	s.primaryURL = effectivePrimary
+	if mode == "follower" {
+		s.clusterListenAddr = followerListenAddr
+	}
+	s.stateMu.Unlock()
+
+	if mode == "follower" {
+		if pulled, _, fErr := setup.FetchState(r.Context(), effectivePrimary, claim.APIToken); fErr == nil {
+			_, _, _ = s.store.ReplaceState(pulled)
+		}
+		s.StartOrRestartFollower(context.Background(), effectivePrimary, claim.APIToken, defaultFollowInterval)
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			s.probeCluster(ctx)
+		}()
+		if s.cfg.OnClusterConfigChanged != nil {
+			if err := s.cfg.OnClusterConfigChanged(ClusterRuntimeUpdate{
+				Mode:              "follower",
+				ClusterListenAddr: followerListenAddr,
+				PrimaryURL:        effectivePrimary,
+				APIToken:          claim.APIToken,
+			}); err != nil {
+				writeError(w, http.StatusConflict, fmt.Sprintf("bind follower listener %s: %v", followerListenAddr, err))
+				return
+			}
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":             "approved",
+		"mode":               mode,
+		"initialized":        true,
+		"primary_url":        effectivePrimary,
+		"session_token":      claim.APIToken,
+		"synced_worker_keys": len(claim.WorkerKeys),
+		"summary":            strings.TrimSpace(outBuf.String()),
+	})
+}
+
+func (s *Server) handleSetupConnectOpenCode(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Transport      string `json:"transport"`
+		OpenCodeConfig string `json:"opencode_config"`
+		IncludeSecrets *bool  `json:"include_secrets"`
+	}
+	if r.ContentLength > 0 {
+		if err := decodeJSONBody(w, r, &req); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	configDir, err := s.effectiveConfigDir()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	ocPath := strings.TrimSpace(req.OpenCodeConfig)
+	if ocPath == "" {
+		ocPath = s.cfg.OpenCodeConfigPath
+	}
+	includeSecrets := true
+	if req.IncludeSecrets != nil {
+		includeSecrets = *req.IncludeSecrets
+	}
+	serverOverride := ""
+	if primary := s.currentPrimaryURL(); primary == "" {
+		if localAddr := s.currentLocalListenAddr(); localAddr != "" {
+			serverOverride = "http://" + localAddr
+		}
+	}
+	res, err := setup.ConnectOpenCode(r.Context(), setup.ConnectOptions{
+		Target:         "opencode",
+		Server:         serverOverride,
+		Token:          s.APIToken(),
+		ConfigDir:      configDir,
+		Transport:      req.Transport,
+		OpenCodeConfig: ocPath,
+		IncludeSecrets: includeSecrets,
+	})
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (s *Server) handleSetupConnectOMP(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Transport string `json:"transport"`

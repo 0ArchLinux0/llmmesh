@@ -478,3 +478,192 @@ func TestDesktopCredentialsEnvInheritance(t *testing.T) {
 		t.Fatalf("expected 0600 on credentials.env, got %v %v", info, err)
 	}
 }
+
+func TestDesktopTwoInstancePairingAndOpenCode(t *testing.T) {
+	const workerKey = "sk-desktop-pair-worker"
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+workerKey {
+			http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path == "/v1/models" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"object": "list",
+				"data":   []map[string]any{{"id": "glimmer-test", "owned_by": "llamacpp", "max_model_len": 131072}},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer mockLLM.Close()
+	_, llmPortStr, _ := net.SplitHostPort(mockLLM.Listener.Addr().String())
+	llmPort, _ := strconv.Atoi(llmPortStr)
+
+	tmp := t.TempDir()
+	pData := filepath.Join(tmp, "p-data")
+	pCfg := filepath.Join(tmp, "p-cfg")
+	_ = os.MkdirAll(pData, 0o700)
+	_ = os.MkdirAll(pCfg, 0o700)
+
+	_ = setup.WriteEnvFileAtomic(setup.CredentialsPath(pCfg), []string{
+		"LLMMESH_API_TOKEN", "TEST_DESKTOP_PAIR_WK",
+	}, map[string]string{
+		"LLMMESH_API_TOKEN":    "primary-desktop-tok",
+		"TEST_DESKTOP_PAIR_WK": workerKey,
+	})
+	sfBytes, _ := json.Marshal(model.StateFile{
+		Version: model.StateVersion,
+		Nodes: []model.Node{{
+			ID:        "node-max",
+			Name:      "Glimmer",
+			Hostname:  "primary-host",
+			Scheme:    "http",
+			Address:   "127.0.0.1",
+			Port:      llmPort,
+			APIPath:   "/v1",
+			Backend:   model.BackendLlamaCpp,
+			AuthMode:  "bearer",
+			APIKeyEnv: "TEST_DESKTOP_PAIR_WK",
+			Enabled:   true,
+		}},
+		Roles: []model.Role{{
+			ID:      "role-vision",
+			Name:    "Glimmer Vision",
+			NodeID:  "node-max",
+			ModelID: "glimmer-test",
+			Enabled: true,
+		}},
+	})
+	_ = os.WriteFile(filepath.Join(pData, "state.json"), sfBytes, 0o600)
+
+	primary, err := NewDesktopApp(AppOptions{
+		Version:       "v0.4.0-test",
+		LocalListen:   "127.0.0.1:0",
+		DataDir:       pData,
+		ConfigDir:     pCfg,
+		OMPDir:        filepath.Join(tmp, "p-omp"),
+		AutostartDir:  filepath.Join(tmp, "p-auto"),
+		ProbeInterval: 10 * time.Second,
+		Hostname:      "primary-host",
+	})
+	if err != nil {
+		t.Fatalf("NewDesktopApp primary: %v", err)
+	}
+	if err := primary.Start(); err != nil {
+		t.Fatalf("primary.Start: %v", err)
+	}
+	defer primary.Shutdown()
+	primary.ProbeNow()
+
+	peerCfg := filepath.Join(tmp, "peer-cfg")
+	peerOC := filepath.Join(tmp, "peer-opencode", "opencode.json")
+	peer, err := NewDesktopApp(AppOptions{
+		Version:            "v0.4.0-test",
+		LocalListen:        "127.0.0.1:0",
+		DataDir:            filepath.Join(tmp, "peer-data"),
+		ConfigDir:          peerCfg,
+		OMPDir:             filepath.Join(tmp, "peer-omp"),
+		OpenCodeConfigPath: peerOC,
+		AutostartDir:       filepath.Join(tmp, "peer-auto"),
+		ProbeInterval:      10 * time.Second,
+		Hostname:           "peer-host",
+	})
+	if err != nil {
+		t.Fatalf("NewDesktopApp peer: %v", err)
+	}
+	if err := peer.Start(); err != nil {
+		t.Fatalf("peer.Start: %v", err)
+	}
+	defer peer.Shutdown()
+
+	pBase := "http://" + primary.LocalAddr()
+	cBase := "http://" + peer.LocalAddr()
+
+	// Bootstrap Peer local session token
+	peerBoot, _ := peer.DashboardBootstrapURL()
+	pu, _ := url.Parse(peerBoot)
+	nonce := strings.TrimPrefix(pu.Fragment, "bootstrap=")
+	bResp, _ := http.Post(cBase+"/api/v1/auth/bootstrap", "application/json", strings.NewReader(`{"nonce":"`+nonce+`"}`))
+	var bOut map[string]any
+	_ = json.NewDecoder(bResp.Body).Decode(&bOut)
+	_ = bResp.Body.Close()
+	peerTok, _ := bOut["token"].(string)
+
+	postAuth := func(base, path, tok string, body any) (int, map[string]any) {
+		raw, _ := json.Marshal(body)
+		req, _ := http.NewRequest(http.MethodPost, base+path, bytes.NewReader(raw))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("POST %s%s: %v", base, path, err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
+	// 1. Primary starts pairing with share_worker_keys: true
+	code, started := postAuth(pBase, "/api/v1/pair/start", "primary-desktop-tok", map[string]any{
+		"share_worker_keys": true,
+		"primary_url":       pBase,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("pair/start failed: %d %+v", code, started)
+	}
+
+	// 2. Peer submits PIN via local setup API
+	code, reqOut := postAuth(cBase, "/api/v1/setup/pair-request", peerTok, map[string]any{
+		"primary_url":    pBase,
+		"pin":            started["pin"],
+		"requested_mode": "client",
+	})
+	if code != http.StatusAccepted {
+		t.Fatalf("setup/pair-request failed: %d %+v", code, reqOut)
+	}
+
+	// 3. Primary approves request
+	code, appOut := postAuth(pBase, "/api/v1/pair/approve", "primary-desktop-tok", map[string]any{
+		"request_id": reqOut["request_id"],
+	})
+	if code != http.StatusOK {
+		t.Fatalf("pair/approve failed: %d %+v", code, appOut)
+	}
+
+	// 4. Peer completes pairing -> receives api_token + worker_keys in 0600 credentials.env
+	code, compOut := postAuth(cBase, "/api/v1/setup/pair-complete", peerTok, map[string]any{
+		"primary_url":  pBase,
+		"request_id":   reqOut["request_id"],
+		"claim_secret": reqOut["claim_secret"],
+		"mode":         "client",
+	})
+	if code != http.StatusOK || compOut["synced_worker_keys"] != float64(1) {
+		t.Fatalf("pair-complete failed: %d %+v", code, compOut)
+	}
+	credMap, err := setup.ReadEnvFile(setup.CredentialsPath(peerCfg))
+	if err != nil || credMap["TEST_DESKTOP_PAIR_WK"] != workerKey || credMap["LLMMESH_API_TOKEN"] != "primary-desktop-tok" {
+		t.Fatalf("peer credentials.env missing synced keys: err=%v map=%+v", err, credMap)
+	}
+	info, err := os.Stat(setup.CredentialsPath(peerCfg))
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 on peer credentials.env, got %v %v", info, err)
+	}
+
+	// 5. Peer connects OpenCode via Setup API -> 0600 opencode.json with llmmesh-role-vision
+	code, ocRes := postAuth(cBase, "/api/v1/setup/connect/opencode", "primary-desktop-tok", map[string]any{
+		"transport":       "auto",
+		"include_secrets": true,
+	})
+	if code != http.StatusOK || ocRes["has_secrets"] != true {
+		t.Fatalf("connect/opencode failed: %d %+v", code, ocRes)
+	}
+	ocInfo, err := os.Stat(peerOC)
+	if err != nil || ocInfo.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 on opencode.json, got %v %v", ocInfo, err)
+	}
+	ocRaw, _ := os.ReadFile(peerOC)
+	if !strings.Contains(string(ocRaw), "llmmesh-role-vision") || !strings.Contains(string(ocRaw), workerKey) {
+		t.Fatalf("unexpected peer opencode.json: %s", string(ocRaw))
+	}
+}
