@@ -264,6 +264,13 @@ func (s *Server) currentLocalListenAddr() string {
 	return s.localListenAddr
 }
 
+// SetClusterListenAddr updates the active cluster listen address safely.
+func (s *Server) SetClusterListenAddr(addr string) {
+	s.stateMu.Lock()
+	s.clusterListenAddr = strings.TrimSpace(addr)
+	s.stateMu.Unlock()
+}
+
 func (s *Server) currentClusterListenAddr() string {
 	s.stateMu.RLock()
 	defer s.stateMu.RUnlock()

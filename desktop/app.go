@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/0ArchLinux0/llmmesh/internal/actions"
+	"github.com/0ArchLinux0/llmmesh/internal/model"
 	"github.com/0ArchLinux0/llmmesh/internal/prober"
 	"github.com/0ArchLinux0/llmmesh/internal/server"
 	"github.com/0ArchLinux0/llmmesh/internal/setup"
@@ -79,17 +80,26 @@ func NewDesktopApp(opts AppOptions) (*DesktopApp, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve config dir: %w", err)
 	}
+
+	credEnv, _ := setup.ReadEnvFile(setup.CredentialsPath(cfgDir))
+	followEnv, _ := setup.ReadEnvFile(setup.FollowerEnvPath(cfgDir))
+
+	// Populate process env defaults from credentials.env BEFORE opening Store,
+	// initializing Prober, or constructing Server so GUI launches (Finder/LaunchServices)
+	// inherit LLMMESH_DATA_DIR, LLMMESH_ENABLE_MODE_CONTROL, and worker *_API_KEY vars.
+	loadedEnvKeys := setup.ApplyEnvDefaults(credEnv)
+
 	st, err := store.Open(opts.DataDir)
 	if err != nil {
 		return nil, fmt.Errorf("open store: %w", err)
 	}
 
-	credEnv, _ := setup.ReadEnvFile(setup.CredentialsPath(cfgDir))
-	followEnv, _ := setup.ReadEnvFile(setup.FollowerEnvPath(cfgDir))
-
 	apiToken := strings.TrimSpace(credEnv["LLMMESH_API_TOKEN"])
 	if apiToken == "" {
 		apiToken = strings.TrimSpace(followEnv["LLMMESH_API_TOKEN"])
+	}
+	if apiToken == "" {
+		apiToken = strings.TrimSpace(os.Getenv("LLMMESH_API_TOKEN"))
 	}
 	followPrimary := strings.TrimSpace(followEnv["LLMMESH_FOLLOW_PRIMARY"])
 	followToken := strings.TrimSpace(followEnv["LLMMESH_FOLLOW_TOKEN"])
@@ -97,6 +107,9 @@ func NewDesktopApp(opts AppOptions) (*DesktopApp, error) {
 	if primaryURL == "" {
 		primaryURL = followPrimary
 	}
+	enableModeControl := followPrimary == "" && setup.ParseBoolEnv(envOrMap("LLMMESH_ENABLE_MODE_CONTROL", credEnv))
+	allowSecretExport := setup.ParseBoolEnv(envOrMap("LLMMESH_ALLOW_SECRET_EXPORT", credEnv))
+	transport := parseDesktopTransport(envOrMap("LLMMESH_TRANSPORT", credEnv))
 
 	_, stateStatErr := os.Stat(st.StatePath())
 	initialized := stateStatErr == nil || len(st.ListNodes()) > 0 || followPrimary != ""
@@ -115,14 +128,15 @@ func NewDesktopApp(opts AppOptions) (*DesktopApp, error) {
 
 	pr := prober.New(prober.Options{
 		LocalHostname: opts.Hostname,
-		Transport:     "auto",
+		Transport:     transport,
 	})
-	modes := actions.NewController(false, nil)
+	modes := actions.NewController(enableModeControl, nil)
 
 	app.srv = server.New(st, pr, modes, server.Config{
 		Version:             opts.Version,
 		Hostname:            opts.Hostname,
 		APIToken:            apiToken,
+		AllowSecretExport:   allowSecretExport,
 		EnableLocalSetupAPI: true,
 		Initialized:         &initialized,
 		ConfigDir:           cfgDir,
@@ -140,6 +154,15 @@ func NewDesktopApp(opts AppOptions) (*DesktopApp, error) {
 			return app.handleClusterUpdate(update)
 		},
 	})
+
+	logger.Info("desktop configuration loaded",
+		"config_dir", cfgDir,
+		"data_dir", st.DataDir(),
+		"loaded_env_keys", len(loadedEnvKeys),
+		"mode_control", enableModeControl,
+		"allow_secret_export", allowSecretExport,
+		"transport", string(transport),
+	)
 
 	return app, nil
 }
@@ -230,6 +253,7 @@ func (a *DesktopApp) bindClusterListener(addr string) error {
 	srv := a.srv.NewHTTPServer(ln.Addr().String())
 	a.clusterAddr = ln.Addr().String()
 	a.clusterHTTP = srv
+	a.srv.SetClusterListenAddr(a.clusterAddr)
 
 	a.clusterWG.Add(1)
 	go func() {
@@ -376,4 +400,22 @@ func isLocalBindableIP(addr string) bool {
 		}
 	}
 	return false
+}
+
+func envOrMap(key string, m map[string]string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return strings.TrimSpace(m[key])
+}
+
+func parseDesktopTransport(raw string) model.TransportMode {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "lan":
+		return model.TransportLAN
+	case "tailscale":
+		return model.TransportTailscale
+	default:
+		return model.TransportAuto
+	}
 }

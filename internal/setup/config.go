@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/0ArchLinux0/llmmesh/internal/exporter"
@@ -131,6 +132,82 @@ func WriteEnvFileAtomic(path string, keys []string, values map[string]string) er
 		b.WriteByte('\n')
 	}
 	return exporter.AtomicWriteFile(path, []byte(b.String()), 0o600)
+}
+
+// ParseBoolEnv interprets standard boolean env strings (1, true, yes, on).
+func ParseBoolEnv(val string) bool {
+	switch strings.ToLower(strings.TrimSpace(val)) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
+// ApplyEnvDefaults exports non-empty KEY=VALUE entries from envMap into the
+// current process environment ONLY when the variable is unset or blank.
+// Returns the sorted list of variable names that were applied (never values).
+func ApplyEnvDefaults(envMap map[string]string) []string {
+	if len(envMap) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(envMap))
+	for k := range envMap {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	var applied []string
+	for _, k := range keys {
+		key := strings.TrimSpace(k)
+		if key == "" || strings.ContainsAny(key, "=\x00 \t\r\n") {
+			continue
+		}
+		val := strings.TrimSpace(envMap[k])
+		if val == "" {
+			continue
+		}
+		if existing, ok := os.LookupEnv(key); ok && strings.TrimSpace(existing) != "" {
+			continue
+		}
+		if err := os.Setenv(key, val); err == nil {
+			applied = append(applied, key)
+		}
+	}
+	return applied
+}
+
+// MergeWriteEnvFileAtomic updates path with updates while preserving all other
+// existing KEY=VALUE entries (e.g. LLMMESH_ENABLE_MODE_CONTROL, NODE_*_API_KEY).
+// priorityKeys appear first in order, followed by preserved extra keys sorted alphabetically.
+func MergeWriteEnvFileAtomic(path string, priorityKeys []string, updates map[string]string) error {
+	merged, err := ReadEnvFile(path)
+	if err != nil {
+		return err
+	}
+	for k, v := range updates {
+		merged[k] = v
+	}
+	seen := make(map[string]struct{}, len(merged))
+	ordered := make([]string, 0, len(merged))
+	for _, k := range priorityKeys {
+		if _, dup := seen[k]; dup {
+			continue
+		}
+		if _, ok := merged[k]; ok {
+			seen[k] = struct{}{}
+			ordered = append(ordered, k)
+		}
+	}
+	var extras []string
+	for k := range merged {
+		if _, dup := seen[k]; !dup {
+			extras = append(extras, k)
+		}
+	}
+	sort.Strings(extras)
+	ordered = append(ordered, extras...)
+	return WriteEnvFileAtomic(path, ordered, merged)
 }
 
 // ParseServerList splits comma-separated server URLs, trims whitespace/trailing slashes,
