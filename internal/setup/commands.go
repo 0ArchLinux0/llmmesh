@@ -211,7 +211,7 @@ func RunInit(ctx context.Context, opts InitOptions, stdout, stderr io.Writer) er
 			"LLMMESH_PRIMARY_URL": primaryURL,
 			"LLMMESH_SERVERS":     primaryURL,
 		}
-		err := WriteEnvFileAtomic(credPath, []string{"LLMMESH_API_TOKEN", "LLMMESH_PRIMARY_URL", "LLMMESH_SERVERS"}, envMap)
+		err := MergeWriteEnvFileAtomic(credPath, []string{"LLMMESH_API_TOKEN", "LLMMESH_PRIMARY_URL", "LLMMESH_SERVERS"}, envMap)
 		if err != nil {
 			return err
 		}
@@ -441,7 +441,7 @@ func runJoinFollower(inv InvitePayload, stResp StatusInfo, pulledState model.Sta
 			"LLMMESH_PRIMARY_URL": inv.Primary,
 			"LLMMESH_SERVERS":     serversVal,
 		}
-		if err := WriteEnvFileAtomic(credPath, []string{
+		if err := MergeWriteEnvFileAtomic(credPath, []string{
 			"LLMMESH_API_TOKEN",
 			"LLMMESH_PRIMARY_URL",
 			"LLMMESH_SERVERS",

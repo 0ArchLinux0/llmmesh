@@ -317,3 +317,54 @@ func TestAutostartRenderAndToggle(t *testing.T) {
 		t.Fatalf("unexpected macOS autostart output: %s\n%s", macPath, macBody)
 	}
 }
+
+func TestMergeWriteEnvFileAtomicPreservesExtraKeys(t *testing.T) {
+	dir := t.TempDir()
+	credPath := CredentialsPath(dir)
+	if err := WriteEnvFileAtomic(credPath, []string{
+		"LLMMESH_API_TOKEN",
+		"LLMMESH_ENABLE_MODE_CONTROL",
+		"NODE_ULTRA_API_KEY",
+		"NODE_MAX_API_KEY",
+	}, map[string]string{
+		"LLMMESH_API_TOKEN":           "tok-original",
+		"LLMMESH_ENABLE_MODE_CONTROL": "true",
+		"NODE_ULTRA_API_KEY":          "sk-ultra",
+		"NODE_MAX_API_KEY":            "sk-max",
+	}); err != nil {
+		t.Fatalf("seed WriteEnvFileAtomic: %v", err)
+	}
+
+	if err := MergeWriteEnvFileAtomic(credPath, []string{
+		"LLMMESH_API_TOKEN",
+		"LLMMESH_PRIMARY_URL",
+		"LLMMESH_SERVERS",
+	}, map[string]string{
+		"LLMMESH_PRIMARY_URL": "http://127.0.0.1:8480",
+		"LLMMESH_SERVERS":     "http://127.0.0.1:8480,http://127.0.0.1:8481",
+	}); err != nil {
+		t.Fatalf("MergeWriteEnvFileAtomic: %v", err)
+	}
+
+	info, err := os.Stat(credPath)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 permissions on %s, got %v %v", credPath, info, err)
+	}
+	got, err := ReadEnvFile(credPath)
+	if err != nil {
+		t.Fatalf("ReadEnvFile: %v", err)
+	}
+	wants := map[string]string{
+		"LLMMESH_API_TOKEN":           "tok-original",
+		"LLMMESH_PRIMARY_URL":         "http://127.0.0.1:8480",
+		"LLMMESH_SERVERS":             "http://127.0.0.1:8480,http://127.0.0.1:8481",
+		"LLMMESH_ENABLE_MODE_CONTROL": "true",
+		"NODE_ULTRA_API_KEY":          "sk-ultra",
+		"NODE_MAX_API_KEY":            "sk-max",
+	}
+	for k, want := range wants {
+		if got[k] != want {
+			t.Fatalf("key %s = %q, want %q", k, got[k], want)
+		}
+	}
+}

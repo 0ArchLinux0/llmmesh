@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -295,5 +296,185 @@ func TestDesktopDynamicFollowerJoinAndPortConflict(t *testing.T) {
 	_ = stResp.Body.Close()
 	if st["read_only"] != true || st["nodes_total"] != float64(1) {
 		t.Fatalf("unexpected follower status payload: %+v", st)
+	}
+}
+
+func TestDesktopCredentialsEnvInheritance(t *testing.T) {
+	restoreEnv := func(key string) {
+		orig, had := os.LookupEnv(key)
+		_ = os.Unsetenv(key)
+		t.Cleanup(func() {
+			if had {
+				_ = os.Setenv(key, orig)
+			} else {
+				_ = os.Unsetenv(key)
+			}
+		})
+	}
+	for _, k := range []string{
+		"LLMMESH_ENABLE_MODE_CONTROL",
+		"LLMMESH_ALLOW_SECRET_EXPORT",
+		"TEST_CUSTOM_WORKER_KEY",
+		"LLMMESH_API_TOKEN",
+		"TEST_EXISTING_PARENT_VAR",
+	} {
+		restoreEnv(k)
+	}
+	// Pre-set parent env var must NOT be overwritten by ApplyEnvDefaults.
+	if err := os.Setenv("TEST_EXISTING_PARENT_VAR", "parent-wins"); err != nil {
+		t.Fatalf("setenv: %v", err)
+	}
+
+	const workerSecret = "sk-custom-worker-test"
+	const adminTok = "test-desktop-admin-token"
+	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+workerSecret {
+			http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+			return
+		}
+		if r.URL.Path == "/v1/models" {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"object": "list",
+				"data":   []map[string]any{{"id": "protected-model", "owned_by": "omlx", "max_model_len": 65536}},
+			})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer mockLLM.Close()
+	_, portStr, _ := net.SplitHostPort(mockLLM.Listener.Addr().String())
+	llmPort, _ := strconv.Atoi(portStr)
+
+	tmp := t.TempDir()
+	dataDir := filepath.Join(tmp, "data")
+	cfgDir := filepath.Join(tmp, "cfg")
+	if err := os.MkdirAll(dataDir, 0o700); err != nil {
+		t.Fatalf("mkdir data: %v", err)
+	}
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatalf("mkdir cfg: %v", err)
+	}
+
+	credPath := setup.CredentialsPath(cfgDir)
+	if err := setup.WriteEnvFileAtomic(credPath, []string{
+		"LLMMESH_API_TOKEN",
+		"LLMMESH_PRIMARY_URL",
+		"LLMMESH_ENABLE_MODE_CONTROL",
+		"LLMMESH_ALLOW_SECRET_EXPORT",
+		"TEST_CUSTOM_WORKER_KEY",
+		"TEST_EXISTING_PARENT_VAR",
+	}, map[string]string{
+		"LLMMESH_API_TOKEN":           adminTok,
+		"LLMMESH_PRIMARY_URL":         "http://127.0.0.1:18480",
+		"LLMMESH_ENABLE_MODE_CONTROL": "true",
+		"LLMMESH_ALLOW_SECRET_EXPORT": "true",
+		"TEST_CUSTOM_WORKER_KEY":      workerSecret,
+		"TEST_EXISTING_PARENT_VAR":    "file-should-lose",
+	}); err != nil {
+		t.Fatalf("write credentials.env: %v", err)
+	}
+
+	stateBytes, err := json.Marshal(model.StateFile{
+		Version: model.StateVersion,
+		Nodes: []model.Node{{
+			ID:        "node-auth-env",
+			Name:      "Auth Env Worker",
+			Hostname:  "env-test-host",
+			Scheme:    "http",
+			Address:   "127.0.0.1",
+			Port:      llmPort,
+			APIPath:   "/v1",
+			Backend:   model.BackendOMLX,
+			AuthMode:  "bearer",
+			APIKeyEnv: "TEST_CUSTOM_WORKER_KEY",
+			Enabled:   true,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("marshal state: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, "state.json"), stateBytes, 0o600); err != nil {
+		t.Fatalf("write state.json: %v", err)
+	}
+
+	app, err := NewDesktopApp(AppOptions{
+		Version:       "v0.3.1-test",
+		LocalListen:   "127.0.0.1:0",
+		DataDir:       dataDir,
+		ConfigDir:     cfgDir,
+		OMPDir:        filepath.Join(tmp, "omp"),
+		AutostartDir:  filepath.Join(tmp, "autostart"),
+		ProbeInterval: 10 * time.Second,
+		Hostname:      "env-test-host",
+	})
+	if err != nil {
+		t.Fatalf("NewDesktopApp: %v", err)
+	}
+	if err := app.Start(); err != nil {
+		t.Fatalf("app.Start: %v", err)
+	}
+	defer app.Shutdown()
+
+	if got := os.Getenv("TEST_EXISTING_PARENT_VAR"); got != "parent-wins" {
+		t.Fatalf("expected parent env var preserved as parent-wins, got %q", got)
+	}
+
+	app.ProbeNow()
+	baseURL := "http://" + app.LocalAddr()
+
+	// 1. Verify mode_control_enabled=true and bearer worker probed ONLINE.
+	stResp, err := http.Get(baseURL + "/api/v1/status")
+	if err != nil || stResp.StatusCode != http.StatusOK {
+		t.Fatalf("status request failed: %v %v", stResp, err)
+	}
+	var st map[string]any
+	_ = json.NewDecoder(stResp.Body).Decode(&st)
+	_ = stResp.Body.Close()
+	if st["mode_control_enabled"] != true || st["nodes_total"] != float64(1) || st["nodes_online"] != float64(1) {
+		t.Fatalf("expected mode_control_enabled=true and 1/1 online, got %+v", st)
+	}
+
+	// 2. Verify LLMMESH_ALLOW_SECRET_EXPORT=true + inherited TEST_CUSTOM_WORKER_KEY in export/json?include_secrets=1.
+	expReq, _ := http.NewRequest(http.MethodGet, baseURL+"/api/v1/export/json?include_secrets=1", nil)
+	expReq.Header.Set("Authorization", "Bearer "+adminTok)
+	expResp, err := http.DefaultClient.Do(expReq)
+	if err != nil || expResp.StatusCode != http.StatusOK {
+		t.Fatalf("export/json?include_secrets=1 failed: %v %v", expResp, err)
+	}
+	var expBuf bytes.Buffer
+	_, _ = expBuf.ReadFrom(expResp.Body)
+	_ = expResp.Body.Close()
+	if !strings.Contains(expBuf.String(), workerSecret) {
+		t.Fatalf("expected exported JSON to contain inherited worker secret, got: %s", expBuf.String())
+	}
+
+	// 3. Verify init-primary updates credentials.env WITHOUT clobbering extra keys.
+	blocker, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen free port: %v", err)
+	}
+	_, freePortStr, _ := net.SplitHostPort(blocker.Addr().String())
+	freePort, _ := strconv.Atoi(freePortStr)
+	_ = blocker.Close()
+
+	initBody, _ := json.Marshal(map[string]any{"bind_ip": "127.0.0.1", "port": freePort})
+	initReq, _ := http.NewRequest(http.MethodPost, baseURL+"/api/v1/setup/init-primary", bytes.NewReader(initBody))
+	initReq.Header.Set("Authorization", "Bearer "+adminTok)
+	initReq.Header.Set("Content-Type", "application/json")
+	initResp, err := http.DefaultClient.Do(initReq)
+	if err != nil || initResp.StatusCode != http.StatusOK {
+		t.Fatalf("init-primary failed: %v %v", initResp, err)
+	}
+	_ = initResp.Body.Close()
+
+	afterEnv, err := setup.ReadEnvFile(credPath)
+	if err != nil {
+		t.Fatalf("ReadEnvFile after init-primary: %v", err)
+	}
+	if afterEnv["LLMMESH_ENABLE_MODE_CONTROL"] != "true" || afterEnv["TEST_CUSTOM_WORKER_KEY"] != workerSecret {
+		t.Fatalf("init-primary clobbered extra credentials.env keys: %+v", afterEnv)
+	}
+	if info, err := os.Stat(credPath); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 on credentials.env, got %v %v", info, err)
 	}
 }

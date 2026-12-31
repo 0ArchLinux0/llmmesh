@@ -515,7 +515,7 @@ func (s *Server) handleSetupInitPrimary(w http.ResponseWriter, r *http.Request) 
 	}
 
 	credPath := setup.CredentialsPath(configDir)
-	if err := setup.WriteEnvFileAtomic(credPath, []string{"LLMMESH_API_TOKEN", "LLMMESH_PRIMARY_URL", "LLMMESH_SERVERS"}, map[string]string{
+	if err := setup.MergeWriteEnvFileAtomic(credPath, []string{"LLMMESH_API_TOKEN", "LLMMESH_PRIMARY_URL", "LLMMESH_SERVERS"}, map[string]string{
 		"LLMMESH_API_TOKEN":   tok,
 		"LLMMESH_PRIMARY_URL": primaryURL,
 		"LLMMESH_SERVERS":     primaryURL,
@@ -718,7 +718,7 @@ func (s *Server) handleSetupJoin(w http.ResponseWriter, r *http.Request) {
 	} else {
 		// Worker mode: persist credentials pointing to Primary so Doctor / Connect OMP work seamlessly.
 		credPath := setup.CredentialsPath(configDir)
-		_ = setup.WriteEnvFileAtomic(credPath, []string{"LLMMESH_API_TOKEN", "LLMMESH_PRIMARY_URL", "LLMMESH_SERVERS"}, map[string]string{
+		_ = setup.MergeWriteEnvFileAtomic(credPath, []string{"LLMMESH_API_TOKEN", "LLMMESH_PRIMARY_URL", "LLMMESH_SERVERS"}, map[string]string{
 			"LLMMESH_API_TOKEN":   inv.Token,
 			"LLMMESH_PRIMARY_URL": inv.Primary,
 			"LLMMESH_SERVERS":     inv.Primary,
