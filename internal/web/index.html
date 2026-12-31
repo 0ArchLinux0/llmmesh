@@ -298,6 +298,14 @@
     <span class="badge b-degraded">State mutations disabled</span>
   </section>
 
+  <section id="local-auth-banner" class="follower-banner" style="display:none;" role="alert">
+    <div>
+      <strong>[LOCAL SESSION NOT AUTHENTICATED]</strong>
+      <span id="local-auth-banner-detail" style="margin-left:8px;"></span>
+    </div>
+    <button type="button" class="sm" id="btn-banner-token">Enter Token Manually</button>
+  </section>
+
   <section class="kpi-grid">
     <div class="kpi">
       <div class="label">Nodes Online</div>
@@ -624,6 +632,10 @@
     <button type="button" class="sm" id="btn-wizard-close">Close</button>
   </div>
   <div class="dlg-body">
+    <div id="wiz-auth-banner" style="display:none;padding:10px 12px;border-radius:8px;border:1px solid rgba(245,158,11,0.45);background:rgba(245,158,11,0.12);color:#fde68a;font-size:12.5px;justify-content:space-between;align-items:center;gap:10px;">
+      <span id="wiz-auth-banner-msg"></span>
+      <button type="button" class="sm" id="btn-wiz-manual-token">Enter Token</button>
+    </div>
     <div class="wiz-tabs">
       <button type="button" class="wiz-tab active" data-wiz-mode="primary">Start as Primary Hub</button>
       <button type="button" class="wiz-tab" data-wiz-mode="join">Join Existing Cluster</button>
@@ -640,6 +652,7 @@
           <input id="wiz-port" type="number" min="1" max="65535" value="8480">
         </div>
       </div>
+      <div id="wiz-port-warn" style="display:none;font-size:12px;padding:6px 10px;border-radius:6px;border:1px solid rgba(245,158,11,0.45);background:rgba(245,158,11,0.1);color:#fde68a;"></div>
       <div class="sec-head" style="margin-top:8px;margin-bottom:4px;">
         <span style="font-size:12px;color:var(--text-muted);font-weight:600;">Local LLM Servers</span>
         <button type="button" class="sm" id="btn-wiz-rescan">Scan Again</button>
@@ -671,6 +684,7 @@
           <input id="wiz-join-port" type="number" min="1" max="65535" value="8480">
         </div>
       </div>
+      <div id="wiz-join-port-warn" style="display:none;font-size:12px;padding:6px 10px;border-radius:6px;border:1px solid rgba(245,158,11,0.45);background:rgba(245,158,11,0.1);color:#fde68a;"></div>
       <div id="wiz-worker-fields" style="display:grid;gap:8px;">
         <div class="sec-head" style="margin-bottom:0;">
           <span style="font-size:12px;color:var(--text-muted);font-weight:600;">Pick Local Model to Register</span>
@@ -736,6 +750,8 @@
     editingRoleId: null,
     timer: null,
     wizardAutoOpened: false,
+    bootstrapStatus: 'none',
+    bootstrapError: '',
   };
 
   const $ = (id) => document.getElementById(id);
@@ -783,7 +799,15 @@
       let msg = text || resp.statusText;
       try { const j = JSON.parse(text); if (j.error) msg = j.error; } catch (_) {}
       if (resp.status === 401 && !(opts.noAuthModal)) {
-        $('dlg-token').showModal();
+        const inLocalSetup = !!(state.setup && state.setup.setup_api_enabled);
+        const suppressModal = inLocalSetup && (!state.setup.initialized || $('dlg-wizard').open || path.startsWith('/api/v1/setup/'));
+        if (suppressModal) {
+          state.setup.authenticated = false;
+          setToken('');
+          updateSetupUI();
+        } else if (!$('dlg-token').open) {
+          $('dlg-token').showModal();
+        }
       }
       throw new Error(msg);
     }
@@ -1299,12 +1323,22 @@
     $('token-input').value = getToken();
     $('dlg-token').showModal();
   });
-  $('form-token').addEventListener('submit', (ev) => {
+  $('form-token').addEventListener('submit', async (ev) => {
     ev.preventDefault();
     setToken($('token-input').value.trim());
     $('dlg-token').close();
     toast('API token saved to sessionStorage');
-    refreshAll();
+    await loadSetupState();
+    await refreshAll();
+    if ($('dlg-wizard').open && state.setup && state.setup.authenticated && getToken()) {
+      await checkWizardPort($('wiz-primary').style.display !== 'none' ? 'primary' : 'join');
+      try {
+        state.scanned = await runSetupScan();
+        renderScanCandidates('wiz-scan-list', state.scanned, 'wiz');
+      } catch (e) {
+        $('wiz-scan-list').innerHTML = `<div style="color:var(--rose);font-size:12px;">Scan failed: ${esc(e.message)}</div>`;
+      }
+    }
   });
   $('btn-clear-token').addEventListener('click', () => {
     setToken('');
@@ -1332,6 +1366,13 @@
   }
   $('auto-refresh').addEventListener('change', resetTimer);
 
+  function localAuthMessage() {
+    if (state.bootstrapStatus === 'failed') {
+      return `Session bootstrap failed or expired (${state.bootstrapError}). Click "Open Dashboard" from the system tray or open a fresh #bootstrap=... URL.`;
+    }
+    return 'Session expired or opened without a bootstrap URL — click "Open Dashboard" from the system tray or open the #bootstrap=... URL printed by llmmesh-desktop.';
+  }
+
   function updateSetupUI() {
     const s = state.setup;
     const enabled = !!(s && s.setup_api_enabled);
@@ -1340,14 +1381,20 @@
     $('connect-join-panel').style.display = enabled ? 'none' : '';
     if (enabled) {
       $('chk-autostart').checked = !!s.autostart_enabled;
-      if (getToken()) {
-        $('btn-token').style.display = 'none';
-      }
+      const authed = !!(s.authenticated && getToken());
+      const msg = localAuthMessage();
+      $('local-auth-banner-detail').textContent = msg;
+      $('local-auth-banner').style.display = authed ? 'none' : 'flex';
+      $('wiz-auth-banner-msg').textContent = msg;
+      $('wiz-auth-banner').style.display = authed ? 'none' : 'flex';
+      $('btn-token').style.display = authed ? 'none' : '';
       if (!s.initialized && !state.wizardAutoOpened) {
         state.wizardAutoOpened = true;
         openWizard();
       }
     } else {
+      $('local-auth-banner').style.display = 'none';
+      $('wiz-auth-banner').style.display = 'none';
       $('btn-token').style.display = '';
     }
   }
@@ -1420,14 +1467,85 @@
     return (res && res.candidates) ? res.candidates : [];
   }
 
+  async function checkWizardPort(mode = 'primary') {
+    const isPrimary = mode === 'primary';
+    const warnEl = $(isPrimary ? 'wiz-port-warn' : 'wiz-join-port-warn');
+    const submitBtn = $(isPrimary ? 'btn-wiz-init' : 'btn-wiz-join');
+    if (!isPrimary && $('wiz-join-mode').value !== 'follower') {
+      warnEl.style.display = 'none';
+      submitBtn.disabled = false;
+      return;
+    }
+    const defaultPort = (state.setup && state.setup.default_port) || 8480;
+    const port = parseInt($(isPrimary ? 'wiz-port' : 'wiz-join-port').value, 10) || 0;
+    const bindIP = isPrimary ? $('wiz-bind-ip').value : 'auto';
+    const info8480 = (isPrimary && state.setup && state.setup.port_8480_in_use && defaultPort !== 8480)
+      ? `Port 8480 is already in use; defaulted to port ${defaultPort}.`
+      : '';
+    if (!(state.setup && state.setup.authenticated && getToken())) {
+      if (info8480) {
+        warnEl.textContent = info8480;
+        warnEl.style.display = 'block';
+      } else {
+        warnEl.style.display = 'none';
+      }
+      return;
+    }
+    if (port < 1 || port > 65535) {
+      warnEl.textContent = 'Enter a valid TCP port (1–65535).';
+      warnEl.style.display = 'block';
+      submitBtn.disabled = true;
+      return;
+    }
+    try {
+      const res = await api('/api/v1/setup/check-port', {
+        method: 'POST',
+        noAuthModal: true,
+        body: JSON.stringify({ bind_ip: bindIP, port }),
+      });
+      if (res && !res.available) {
+        warnEl.textContent = `Port ${port} on ${bindIP} is already in use — choose a different port.`;
+        warnEl.style.display = 'block';
+        submitBtn.disabled = true;
+      } else {
+        submitBtn.disabled = false;
+        if (info8480) {
+          warnEl.textContent = info8480;
+          warnEl.style.display = 'block';
+        } else {
+          warnEl.style.display = 'none';
+        }
+      }
+    } catch (_) {
+      submitBtn.disabled = false;
+    }
+  }
+
   async function openWizard() {
     if (!state.setup || !state.setup.setup_api_enabled) return;
     const bindSel = $('wiz-bind-ip');
     const cands = state.setup.bind_candidates || [{ ip: '127.0.0.1', kind: 'loopback' }];
     bindSel.innerHTML = cands.map(c => `<option value="${esc(c.ip)}">${esc(c.ip)} (${esc(c.kind)})</option>`).join('');
+    const defPort = String(state.setup.default_port || 8480);
+    $('wiz-port').value = defPort;
+    $('wiz-join-port').value = defPort;
+    if (state.setup.port_8480_in_use && state.setup.default_port && state.setup.default_port !== 8480) {
+      $('wiz-port-warn').textContent = `Port 8480 is already in use; defaulted to port ${defPort}.`;
+      $('wiz-port-warn').style.display = 'block';
+    } else {
+      $('wiz-port-warn').style.display = 'none';
+    }
     $('wiz-autostart-primary').checked = !!state.setup.autostart_enabled;
     $('wiz-autostart-join').checked = !!state.setup.autostart_enabled;
     if (!$('dlg-wizard').open) $('dlg-wizard').showModal();
+    if (!state.setup.authenticated || !getToken()) {
+      $('wiz-auth-banner-msg').textContent = localAuthMessage();
+      $('wiz-auth-banner').style.display = 'flex';
+      $('wiz-scan-list').innerHTML = `<div style="color:var(--text-muted);font-size:12.5px;padding:10px;border:1px dashed var(--border);border-radius:6px;">Authenticate via tray 'Open Dashboard' or a fresh #bootstrap=... URL to scan local LLM servers.</div>`;
+      return;
+    }
+    $('wiz-auth-banner').style.display = 'none';
+    await checkWizardPort('primary');
     try {
       state.scanned = await runSetupScan();
       renderScanCandidates('wiz-scan-list', state.scanned, 'wiz');
@@ -1447,14 +1565,26 @@
         headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
         body: JSON.stringify({ nonce }),
       });
+      const text = await resp.text();
       if (resp.ok) {
-        const data = await resp.json();
+        const data = text ? JSON.parse(text) : null;
         if (data && data.token) {
           setToken(data.token);
+          state.bootstrapStatus = 'ok';
+          state.bootstrapError = '';
+        } else {
+          state.bootstrapStatus = 'failed';
+          state.bootstrapError = 'empty token returned';
         }
+      } else {
+        let msg = text || resp.statusText;
+        try { const j = JSON.parse(text); if (j.error) msg = j.error; } catch (_) {}
+        state.bootstrapStatus = 'failed';
+        state.bootstrapError = msg;
       }
-    } catch (_) {
-      // Ignore network errors; normal auth flow applies.
+    } catch (err) {
+      state.bootstrapStatus = 'failed';
+      state.bootstrapError = (err && err.message) ? err.message : 'network error';
     } finally {
       history.replaceState(null, '', location.pathname + location.search);
     }
@@ -1462,9 +1592,15 @@
 
   async function loadSetupState() {
     try {
-      const resp = await fetch('/api/v1/setup/state', { headers: { 'Accept': 'application/json' } });
+      const headers = { 'Accept': 'application/json' };
+      const tok = getToken();
+      if (tok) headers['Authorization'] = 'Bearer ' + tok;
+      const resp = await fetch('/api/v1/setup/state', { headers });
       if (resp.ok) {
         state.setup = await resp.json();
+        if (state.setup && state.setup.setup_api_enabled && state.setup.authenticated === false && getToken()) {
+          setToken('');
+        }
       } else {
         state.setup = { setup_api_enabled: false };
       }
@@ -1488,12 +1624,31 @@
     const isWorker = $('wiz-join-mode').value === 'worker';
     $('wiz-worker-fields').style.display = isWorker ? 'grid' : 'none';
     $('wiz-join-port-wrap').style.visibility = isWorker ? 'hidden' : 'visible';
+    checkWizardPort('join');
   });
   $('wiz-join-port-wrap').style.visibility = 'hidden';
+  $('wiz-bind-ip').addEventListener('change', () => checkWizardPort('primary'));
+  $('wiz-port').addEventListener('input', () => checkWizardPort('primary'));
+  $('wiz-port').addEventListener('change', () => checkWizardPort('primary'));
+  $('wiz-join-port').addEventListener('input', () => checkWizardPort('join'));
+  $('wiz-join-port').addEventListener('change', () => checkWizardPort('join'));
+  $('btn-banner-token').addEventListener('click', () => {
+    $('token-input').value = getToken();
+    $('dlg-token').showModal();
+  });
+  $('btn-wiz-manual-token').addEventListener('click', () => {
+    $('token-input').value = getToken();
+    $('dlg-token').showModal();
+  });
   $('btn-setup-wizard').addEventListener('click', openWizard);
   $('btn-wizard-close').addEventListener('click', () => $('dlg-wizard').close());
 
   $('btn-wiz-rescan').addEventListener('click', async () => {
+    if (!state.setup || !state.setup.authenticated || !getToken()) {
+      $('wiz-auth-banner-msg').textContent = localAuthMessage();
+      $('wiz-auth-banner').style.display = 'flex';
+      return;
+    }
     $('btn-wiz-rescan').disabled = true;
     try {
       state.scanned = await runSetupScan();
@@ -1506,6 +1661,11 @@
   });
 
   $('btn-wiz-worker-scan').addEventListener('click', async () => {
+    if (!state.setup || !state.setup.authenticated || !getToken()) {
+      $('wiz-auth-banner-msg').textContent = localAuthMessage();
+      $('wiz-auth-banner').style.display = 'flex';
+      return;
+    }
     $('btn-wiz-worker-scan').disabled = true;
     try {
       const list = await runSetupScan();

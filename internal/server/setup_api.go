@@ -19,9 +19,9 @@ import (
 	"github.com/0ArchLinux0/llmmesh/internal/setup"
 )
 
-const bootstrapNonceTTL = 30 * time.Second
+const bootstrapNonceTTL = 120 * time.Second
 
-// IssueLocalBootstrapNonce generates a single-use 32-byte random hex nonce valid for 30s.
+// IssueLocalBootstrapNonce generates a single-use 32-byte random hex nonce valid for 120s.
 func (s *Server) IssueLocalBootstrapNonce() (string, error) {
 	buf := make([]byte, 32)
 	if _, err := rand.Read(buf); err != nil {
@@ -164,13 +164,76 @@ func (s *Server) handleAuthBootstrap(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) handleSetupState(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) isRequestAuthenticated(r *http.Request) bool {
+	tok := s.APIToken()
+	if tok == "" {
+		return false
+	}
+	provided, ok := extractBearerToken(r.Header.Get("Authorization"))
+	return ok && subtle.ConstantTimeCompare([]byte(provided), []byte(tok)) == 1
+}
+
+func (s *Server) isAddrOwnedBySelf(addr string) bool {
+	target := strings.TrimSpace(addr)
+	if target == "" {
+		return false
+	}
+	return target == s.currentLocalListenAddr() || target == s.currentClusterListenAddr()
+}
+
+func (s *Server) probeBindPort(bindIP string, port int) (available bool, ownedBySelf bool, addr string, errMsg string) {
+	addr = net.JoinHostPort(bindIP, strconv.Itoa(port))
+	if s.isAddrOwnedBySelf(addr) {
+		return true, true, addr, ""
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return false, false, addr, err.Error()
+	}
+	_ = ln.Close()
+	return true, false, addr, ""
+}
+
+func (s *Server) suggestDefaultPort(primaryBindIP string) (defaultPort int, port8480InUse bool, defaultPortInUse bool) {
+	localPort := 0
+	if localAddr := s.currentLocalListenAddr(); localAddr != "" {
+		if _, pStr, err := net.SplitHostPort(localAddr); err == nil {
+			if p, err := strconv.Atoi(pStr); err == nil && p > 0 {
+				localPort = p
+			}
+		}
+	}
+	avail8480, _, _, _ := s.probeBindPort(primaryBindIP, 8480)
+	port8480InUse = !avail8480
+
+	var candidates []int
+	if localPort > 0 && localPort != 8480 {
+		candidates = append(candidates, localPort)
+	}
+	candidates = append(candidates, 8480)
+	for p := 8481; p <= 8490; p++ {
+		candidates = append(candidates, p)
+	}
+	for _, p := range candidates {
+		avail, _, _, _ := s.probeBindPort(primaryBindIP, p)
+		if avail {
+			return p, port8480InUse, false
+		}
+	}
+	if localPort > 0 {
+		return localPort, port8480InUse, true
+	}
+	return 8480, port8480InUse, true
+}
+
+func (s *Server) handleSetupState(w http.ResponseWriter, r *http.Request) {
 	s.stateMu.RLock()
 	initialized := s.initialized
 	readOnly := s.readOnly
 	followPrimary := s.followPrimary
 	primaryURL := s.primaryURL
 	clusterListen := s.clusterListenAddr
+	localListen := s.localListenAddr
 	s.stateMu.RUnlock()
 
 	mode := "unconfigured"
@@ -183,20 +246,61 @@ func (s *Server) handleSetupState(w http.ResponseWriter, _ *http.Request) {
 	}
 	listenAddr := clusterListen
 	if listenAddr == "" {
-		listenAddr = s.cfg.LocalListenAddr
+		listenAddr = localListen
 	}
 	autostartEnabled, _, _ := setup.AutostartStatus(s.autostartConfig())
 	candidates := setup.ListBindCandidates(setup.DetectLocalNetwork())
+	primaryBindIP := "127.0.0.1"
+	if len(candidates) > 0 && strings.TrimSpace(candidates[0].IP) != "" {
+		primaryBindIP = candidates[0].IP
+	}
+	defaultPort, port8480InUse, defaultPortInUse := s.suggestDefaultPort(primaryBindIP)
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"setup_api_enabled": true,
-		"initialized":       initialized,
-		"mode":              mode,
-		"bind_candidates":   candidates,
-		"listen_addr":       listenAddr,
-		"primary_url":       primaryURL,
-		"autostart_enabled": autostartEnabled,
-		"version":           s.cfg.Version,
+		"setup_api_enabled":   true,
+		"authenticated":       s.isRequestAuthenticated(r),
+		"initialized":         initialized,
+		"mode":                mode,
+		"bind_candidates":     candidates,
+		"listen_addr":         listenAddr,
+		"local_listen_addr":   localListen,
+		"default_port":        defaultPort,
+		"port_8480_in_use":    port8480InUse,
+		"default_port_in_use": defaultPortInUse,
+		"primary_url":         primaryURL,
+		"autostart_enabled":   autostartEnabled,
+		"version":             s.cfg.Version,
+	})
+}
+
+func (s *Server) handleSetupCheckPort(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		BindIP string `json:"bind_ip"`
+		Port   int    `json:"port"`
+	}
+	if err := decodeJSONBody(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.Port < 1 || req.Port > 65535 {
+		writeError(w, http.StatusBadRequest, "port must be 1..65535")
+		return
+	}
+	bindMode := strings.TrimSpace(req.BindIP)
+	if bindMode == "" {
+		bindMode = "auto"
+	}
+	bindIP, _, err := setup.ResolveBindAddress(bindMode, setup.DetectLocalNetwork(), false)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	avail, owned, addr, errMsg := s.probeBindPort(bindIP, req.Port)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"available":     avail,
+		"owned_by_self": owned,
+		"addr":          addr,
+		"error":         errMsg,
 	})
 }
 
@@ -304,27 +408,8 @@ func (s *Server) handleSetupInitPrimary(w http.ResponseWriter, r *http.Request) 
 	listenAddr := net.JoinHostPort(bindIP, strconv.Itoa(req.Port))
 	primaryURL := "http://" + net.JoinHostPort(advIP, strconv.Itoa(req.Port))
 
-	configDir, err := s.effectiveConfigDir()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
-		return
-	}
-	tok := s.APIToken()
-	if tok == "" {
-		tok, err = setup.GenerateAPIToken()
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		s.SetAPIToken(tok)
-	}
-	credPath := setup.CredentialsPath(configDir)
-	if err := setup.WriteEnvFileAtomic(credPath, []string{"LLMMESH_API_TOKEN", "LLMMESH_PRIMARY_URL", "LLMMESH_SERVERS"}, map[string]string{
-		"LLMMESH_API_TOKEN":   tok,
-		"LLMMESH_PRIMARY_URL": primaryURL,
-		"LLMMESH_SERVERS":     primaryURL,
-	}); err != nil {
-		writeError(w, http.StatusInternalServerError, err.Error())
+	if avail, _, _, errMsg := s.probeBindPort(bindIP, req.Port); !avail {
+		writeError(w, http.StatusConflict, fmt.Sprintf("cluster listen address %s is already in use: %s", listenAddr, errMsg))
 		return
 	}
 
@@ -402,6 +487,43 @@ func (s *Server) handleSetupInitPrimary(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
+	configDir, err := s.effectiveConfigDir()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	tok := s.APIToken()
+	if tok == "" {
+		tok, err = setup.GenerateAPIToken()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		s.SetAPIToken(tok)
+	}
+
+	if s.cfg.OnClusterConfigChanged != nil {
+		if err := s.cfg.OnClusterConfigChanged(ClusterRuntimeUpdate{
+			Mode:              "primary",
+			ClusterListenAddr: listenAddr,
+			PrimaryURL:        primaryURL,
+			APIToken:          tok,
+		}); err != nil {
+			writeError(w, http.StatusConflict, fmt.Sprintf("bind cluster listener %s: %v", listenAddr, err))
+			return
+		}
+	}
+
+	credPath := setup.CredentialsPath(configDir)
+	if err := setup.WriteEnvFileAtomic(credPath, []string{"LLMMESH_API_TOKEN", "LLMMESH_PRIMARY_URL", "LLMMESH_SERVERS"}, map[string]string{
+		"LLMMESH_API_TOKEN":   tok,
+		"LLMMESH_PRIMARY_URL": primaryURL,
+		"LLMMESH_SERVERS":     primaryURL,
+	}); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+
 	if len(nodes) > 0 {
 		if _, _, err := s.store.ImportSeed(model.SeedFile{Version: model.StateVersion, Nodes: nodes, Roles: roles}, false); err != nil {
 			writeStoreError(w, err)
@@ -434,15 +556,6 @@ func (s *Server) handleSetupInitPrimary(w http.ResponseWriter, r *http.Request) 
 	s.primaryURL = primaryURL
 	s.clusterListenAddr = listenAddr
 	s.stateMu.Unlock()
-
-	if s.cfg.OnClusterConfigChanged != nil {
-		s.cfg.OnClusterConfigChanged(ClusterRuntimeUpdate{
-			Mode:              "primary",
-			ClusterListenAddr: listenAddr,
-			PrimaryURL:        primaryURL,
-			APIToken:          tok,
-		})
-	}
 
 	snaps := s.probeCluster(r.Context())
 	online := 0
@@ -497,10 +610,47 @@ func (s *Server) handleSetupJoin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var followerBindIP string
+	var followerListenPort int
+	var followerListenAddr string
+	if mode == "follower" {
+		followerListenPort = req.Port
+		if followerListenPort == 0 {
+			followerListenPort = 8480
+		}
+		if followerListenPort < 1 || followerListenPort > 65535 {
+			writeError(w, http.StatusBadRequest, "port must be 1..65535")
+			return
+		}
+		bindMode := strings.TrimSpace(req.BindIP)
+		if bindMode == "" {
+			bindMode = "auto"
+		}
+		followerBindIP, _, err = setup.ResolveBindAddress(bindMode, setup.DetectLocalNetwork(), false)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		var avail bool
+		var errMsg string
+		avail, _, followerListenAddr, errMsg = s.probeBindPort(followerBindIP, followerListenPort)
+		if !avail {
+			writeError(w, http.StatusConflict, fmt.Sprintf("follower listen address %s is already in use: %s", followerListenAddr, errMsg))
+			return
+		}
+	}
+
 	configDir, err := s.effectiveConfigDir()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
+	}
+
+	joinBind := req.BindIP
+	joinPort := req.Port
+	if mode == "follower" {
+		joinBind = followerBindIP
+		joinPort = followerListenPort
 	}
 
 	var outBuf strings.Builder
@@ -509,8 +659,8 @@ func (s *Server) handleSetupJoin(w http.ResponseWriter, r *http.Request) {
 		Mode:         mode,
 		ConfigDir:    configDir,
 		DataDir:      s.store.DataDir(),
-		Bind:         req.BindIP,
-		Port:         req.Port,
+		Bind:         joinBind,
+		Port:         joinPort,
 		WorkerPort:   req.WorkerPort,
 		NodeID:       req.NodeID,
 		Role:         req.RoleAlias,
@@ -540,23 +690,12 @@ func (s *Server) handleSetupJoin(w http.ResponseWriter, r *http.Request) {
 		if pulled, _, fErr := setup.FetchState(r.Context(), inv.Primary, inv.Token); fErr == nil {
 			_, _, _ = s.store.ReplaceState(pulled)
 		}
-		listenPort := req.Port
-		if listenPort == 0 {
-			listenPort = 8480
-		}
-		netInfo := setup.DetectLocalNetwork()
-		bindMode := strings.TrimSpace(req.BindIP)
-		if bindMode == "" {
-			bindMode = "auto"
-		}
-		bindIP, _, _ := setup.ResolveBindAddress(bindMode, netInfo, false)
-		listenAddr := net.JoinHostPort(bindIP, strconv.Itoa(listenPort))
 
 		s.SetAPIToken(inv.Token)
 		s.stateMu.Lock()
 		s.initialized = true
 		s.primaryURL = inv.Primary
-		s.clusterListenAddr = listenAddr
+		s.clusterListenAddr = followerListenAddr
 		s.stateMu.Unlock()
 
 		s.StartOrRestartFollower(context.Background(), inv.Primary, inv.Token, defaultFollowInterval)
@@ -566,12 +705,15 @@ func (s *Server) handleSetupJoin(w http.ResponseWriter, r *http.Request) {
 			s.probeCluster(ctx)
 		}()
 		if s.cfg.OnClusterConfigChanged != nil {
-			s.cfg.OnClusterConfigChanged(ClusterRuntimeUpdate{
+			if err := s.cfg.OnClusterConfigChanged(ClusterRuntimeUpdate{
 				Mode:              "follower",
-				ClusterListenAddr: listenAddr,
+				ClusterListenAddr: followerListenAddr,
 				PrimaryURL:        inv.Primary,
 				APIToken:          inv.Token,
-			})
+			}); err != nil {
+				writeError(w, http.StatusConflict, fmt.Sprintf("bind follower listener %s: %v", followerListenAddr, err))
+				return
+			}
 		}
 	} else {
 		// Worker mode: persist credentials pointing to Primary so Doctor / Connect OMP work seamlessly.
@@ -648,8 +790,10 @@ func (s *Server) handleSetupConnectOMP(w http.ResponseWriter, r *http.Request) {
 		ompDir = s.cfg.OMPDir
 	}
 	serverOverride := ""
-	if primary := s.currentPrimaryURL(); primary == "" && s.cfg.LocalListenAddr != "" {
-		serverOverride = "http://" + s.cfg.LocalListenAddr
+	if primary := s.currentPrimaryURL(); primary == "" {
+		if localAddr := s.currentLocalListenAddr(); localAddr != "" {
+			serverOverride = "http://" + localAddr
+		}
 	}
 	res, err := setup.ConnectOMP(setup.ConnectOptions{
 		Target:    "omp",
@@ -674,8 +818,10 @@ func (s *Server) handleSetupDoctor(w http.ResponseWriter, r *http.Request) {
 	}
 	serverOverride := ""
 	envMap, _ := setup.ReadEnvFile(setup.CredentialsPath(configDir))
-	if strings.TrimSpace(envMap["LLMMESH_SERVERS"]) == "" && strings.TrimSpace(envMap["LLMMESH_PRIMARY_URL"]) == "" && s.cfg.LocalListenAddr != "" {
-		serverOverride = "http://" + s.cfg.LocalListenAddr
+	if strings.TrimSpace(envMap["LLMMESH_SERVERS"]) == "" && strings.TrimSpace(envMap["LLMMESH_PRIMARY_URL"]) == "" {
+		if localAddr := s.currentLocalListenAddr(); localAddr != "" {
+			serverOverride = "http://" + localAddr
+		}
 	}
 	report, err := setup.RunDoctorReport(r.Context(), setup.DoctorOptions{
 		Server:    serverOverride,

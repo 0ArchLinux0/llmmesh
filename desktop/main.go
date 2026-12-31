@@ -52,9 +52,11 @@ func main() {
 		os.Exit(1)
 	}
 
+	printedBootstrap := false
 	if *printBootstrap {
 		if u, err := app.DashboardBootstrapURL(); err == nil {
 			fmt.Println(u)
+			printedBootstrap = true
 		}
 	}
 
@@ -62,12 +64,18 @@ func main() {
 	if *noTray {
 		if openOnStart {
 			if u, err := app.DashboardBootstrapURL(); err == nil {
-				_ = OpenDashboard(u, *appWindow)
+				if err := OpenDashboard(u, *appWindow); err != nil && !printedBootstrap {
+					fmt.Printf("Dashboard (single-use, valid 120s): %s\n", u)
+				}
+			}
+		} else if !printedBootstrap {
+			if u, err := app.DashboardBootstrapURL(); err == nil {
+				fmt.Printf("Dashboard (single-use, valid 120s): %s\n", u)
 			}
 		}
 		waitForSignal(app)
 		return
 	}
 
-	runWithTray(app, openOnStart, *appWindow)
+	runWithTray(app, openOnStart, *appWindow, printedBootstrap)
 }

@@ -58,7 +58,7 @@ type Config struct {
 	LocalListenAddr        string
 	ClusterListenAddr      string
 	PrimaryURL             string
-	OnClusterConfigChanged func(ClusterRuntimeUpdate)
+	OnClusterConfigChanged func(ClusterRuntimeUpdate) error
 	ProbeInterval          time.Duration
 	ReadOnly               bool
 	FollowPrimary          string
@@ -122,6 +122,7 @@ type Server struct {
 	followInterval    time.Duration
 	initialized       bool
 	primaryURL        string
+	localListenAddr   string
 	clusterListenAddr string
 
 	probeWG       sync.WaitGroup
@@ -166,9 +167,11 @@ func New(st *store.Store, pr *prober.Prober, modes *actions.Controller, cfg Conf
 	}
 	cfg.APIToken = strings.TrimSpace(cfg.APIToken)
 	if cfg.EnableLocalSetupAPI && cfg.APIToken == "" {
-		if gen, err := setup.GenerateAPIToken(); err == nil {
-			cfg.APIToken = gen
+		gen, err := setup.GenerateAPIToken()
+		if err != nil {
+			panic(fmt.Sprintf("llmmesh: failed to generate API token for local setup API: %v", err))
 		}
+		cfg.APIToken = gen
 	}
 	if strings.TrimSpace(cfg.FollowToken) == "" {
 		cfg.FollowToken = cfg.APIToken
@@ -211,6 +214,7 @@ func New(st *store.Store, pr *prober.Prober, modes *actions.Controller, cfg Conf
 		followInterval:    cfg.FollowInterval,
 		initialized:       initVal,
 		primaryURL:        strings.TrimRight(strings.TrimSpace(cfg.PrimaryURL), "/"),
+		localListenAddr:   strings.TrimSpace(cfg.LocalListenAddr),
 		clusterListenAddr: strings.TrimSpace(cfg.ClusterListenAddr),
 		nonces:            make(map[string]time.Time),
 		nowFn:             time.Now,
@@ -245,6 +249,25 @@ func (s *Server) SetInitialized(v bool) {
 	s.stateMu.Lock()
 	s.initialized = v
 	s.stateMu.Unlock()
+}
+
+// SetLocalListenAddr updates the resolved local loopback UI listen address (e.g. after binding :0).
+func (s *Server) SetLocalListenAddr(addr string) {
+	s.stateMu.Lock()
+	s.localListenAddr = strings.TrimSpace(addr)
+	s.stateMu.Unlock()
+}
+
+func (s *Server) currentLocalListenAddr() string {
+	s.stateMu.RLock()
+	defer s.stateMu.RUnlock()
+	return s.localListenAddr
+}
+
+func (s *Server) currentClusterListenAddr() string {
+	s.stateMu.RLock()
+	defer s.stateMu.RUnlock()
+	return s.clusterListenAddr
 }
 
 // IsReadOnly reports whether mutating cluster endpoints are disabled.
@@ -562,6 +585,7 @@ func (s *Server) buildRouter() http.Handler {
 	// Local desktop bootstrap & GUI setup APIs (strict 4-layer guard inside handlers)
 	mux.HandleFunc("POST /api/v1/auth/bootstrap", s.handleAuthBootstrap)
 	mux.HandleFunc("GET /api/v1/setup/state", s.requireLocalSetupAPI(true, s.handleSetupState))
+	mux.HandleFunc("POST /api/v1/setup/check-port", s.requireLocalSetupAPI(false, s.handleSetupCheckPort))
 	mux.HandleFunc("POST /api/v1/setup/scan", s.requireLocalSetupAPI(false, s.handleSetupScan))
 	mux.HandleFunc("POST /api/v1/setup/init-primary", s.requireLocalSetupAPI(false, s.handleSetupInitPrimary))
 	mux.HandleFunc("POST /api/v1/setup/join", s.requireLocalSetupAPI(false, s.handleSetupJoin))

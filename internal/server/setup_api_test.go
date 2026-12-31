@@ -84,10 +84,20 @@ func TestBootstrapNonceSingleUseAndExpiry(t *testing.T) {
 		t.Fatalf("2nd bootstrap expected 401, got %d", rec2.Code)
 	}
 
-	// 3. Expired nonce (>30s) returns 401
+	// 3. Nonce stays valid at +119s, expires at >120s
 	expNonce, _ := srv.IssueLocalBootstrapNonce()
-	cur = cur.Add(31 * time.Second)
-	req3 := httptest.NewRequest(http.MethodPost, "/api/v1/auth/bootstrap", strings.NewReader(`{"nonce":"`+expNonce+`"}`))
+	cur = cur.Add(119 * time.Second)
+	reqOK := httptest.NewRequest(http.MethodPost, "/api/v1/auth/bootstrap", strings.NewReader(`{"nonce":"`+expNonce+`"}`))
+	reqOK.RemoteAddr = "127.0.0.1:55555"
+	recOK := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recOK, reqOK)
+	if recOK.Code != http.StatusOK {
+		t.Fatalf("nonce at +119s expected 200, got %d: %s", recOK.Code, recOK.Body.String())
+	}
+
+	expNonce2, _ := srv.IssueLocalBootstrapNonce()
+	cur = cur.Add(121 * time.Second)
+	req3 := httptest.NewRequest(http.MethodPost, "/api/v1/auth/bootstrap", strings.NewReader(`{"nonce":"`+expNonce2+`"}`))
 	req3.RemoteAddr = "127.0.0.1:55555"
 	rec3 := httptest.NewRecorder()
 	srv.Handler().ServeHTTP(rec3, req3)
@@ -213,13 +223,42 @@ func TestSetupEndpointsEndToEnd(t *testing.T) {
 		return resp
 	}
 
-	// 1. State starts uninitialized
-	resp := doJSON(http.MethodGet, "/api/v1/setup/state", nil)
+	// 1. State starts uninitialized; verify authenticated flag + default_port
+	unauthReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/setup/state", nil)
+	resp, err := http.DefaultClient.Do(unauthReq)
+	if err != nil {
+		t.Fatalf("unauth setup state: %v", err)
+	}
+	var unauthState map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&unauthState)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || unauthState["authenticated"] != false {
+		t.Fatalf("expected unauthenticated setup state, got %d %+v", resp.StatusCode, unauthState)
+	}
+
+	badTokReq, _ := http.NewRequest(http.MethodGet, ts.URL+"/api/v1/setup/state", nil)
+	badTokReq.Header.Set("Authorization", "Bearer wrong-token")
+	resp, err = http.DefaultClient.Do(badTokReq)
+	if err != nil {
+		t.Fatalf("bad token setup state: %v", err)
+	}
+	var badTokState map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&badTokState)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || badTokState["authenticated"] != false {
+		t.Fatalf("expected wrong token setup state authenticated=false, got %d %+v", resp.StatusCode, badTokState)
+	}
+
+	resp = doJSON(http.MethodGet, "/api/v1/setup/state", nil)
 	var stBody map[string]any
 	_ = json.NewDecoder(resp.Body).Decode(&stBody)
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || stBody["initialized"] != false || stBody["mode"] != "unconfigured" {
+	if resp.StatusCode != http.StatusOK || stBody["initialized"] != false || stBody["mode"] != "unconfigured" || stBody["authenticated"] != true {
 		t.Fatalf("unexpected initial setup state: %d %+v", resp.StatusCode, stBody)
+	}
+	defPort, _ := stBody["default_port"].(float64)
+	if defPort <= 0 {
+		t.Fatalf("expected positive default_port, got %+v", stBody["default_port"])
 	}
 
 	// 2. Scan detects both mock 200 and mock 401 (auth_required: true)
@@ -395,4 +434,57 @@ func TestSetupEndpointsEndToEnd(t *testing.T) {
 		t.Fatalf("expected read-only follower with 3 mirrored nodes, got readOnly=%v nodes=%d", srvFollow.IsReadOnly(), len(stFollow.ListNodes()))
 	}
 	_ = stJoin
+}
+
+func TestSetupCheckPortAndConflict(t *testing.T) {
+	srv, _, _, _, _, _ := newTestSetupServer(t, true)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+	srv.SetLocalListenAddr(strings.TrimPrefix(ts.URL, "http://"))
+	tok := srv.APIToken()
+
+	// Occupy an ephemeral loopback port
+	blocker, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen blocker: %v", err)
+	}
+	_, portStr, _ := net.SplitHostPort(blocker.Addr().String())
+	busyPort, _ := strconv.Atoi(portStr)
+
+	postJSON := func(path string, body any) (int, map[string]any) {
+		t.Helper()
+		b, _ := json.Marshal(body)
+		req, _ := http.NewRequest(http.MethodPost, ts.URL+path, bytes.NewReader(b))
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("POST %s: %v", path, err)
+		}
+		defer resp.Body.Close()
+		var out map[string]any
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return resp.StatusCode, out
+	}
+
+	code, res := postJSON("/api/v1/setup/check-port", map[string]any{"bind_ip": "127.0.0.1", "port": busyPort})
+	if code != http.StatusOK || res["available"] != false {
+		t.Fatalf("expected occupied port available=false, got %d %+v", code, res)
+	}
+
+	// init-primary against occupied port returns 409 Conflict and stays uninitialized
+	code, res = postJSON("/api/v1/setup/init-primary", map[string]any{"bind_ip": "127.0.0.1", "port": busyPort})
+	if code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict on busy port, got %d %+v", code, res)
+	}
+	if srv.IsInitialized() {
+		t.Fatalf("expected server to remain uninitialized after 409 Conflict")
+	}
+
+	// Release port -> check-port returns available=true
+	_ = blocker.Close()
+	code, res = postJSON("/api/v1/setup/check-port", map[string]any{"bind_ip": "127.0.0.1", "port": busyPort})
+	if code != http.StatusOK || res["available"] != true {
+		t.Fatalf("expected released port available=true, got %d %+v", code, res)
+	}
 }

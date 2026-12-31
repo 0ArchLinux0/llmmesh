@@ -12,10 +12,11 @@ LDFLAGS="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=
 
 mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
 
-echo "Building darwin/arm64 llmmesh-desktop..."
+ARCH="${GOARCH:-arm64}"
+echo "Building darwin/${ARCH} llmmesh-desktop (CGO_ENABLED=1)..."
 (
   cd "$ROOT_DIR/desktop"
-  GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "$LDFLAGS" -o "$APP_DIR/Contents/MacOS/llmmesh-desktop" .
+  CGO_ENABLED=1 GOOS=darwin GOARCH="$ARCH" go build -trimpath -ldflags "$LDFLAGS" -o "$APP_DIR/Contents/MacOS/llmmesh-desktop" .
 )
 chmod +x "$APP_DIR/Contents/MacOS/llmmesh-desktop"
 
@@ -49,7 +50,7 @@ EOF
 echo "Built macOS bundle: $APP_DIR"
 
 if command -v hdiutil >/dev/null 2>&1 && [[ "${CREATE_DMG:-0}" == "1" ]]; then
-  DMG_PATH="$OUT_DIR/llmmesh-${VERSION}-darwin-arm64.dmg"
+  DMG_PATH="$OUT_DIR/llmmesh-${VERSION}-darwin-${ARCH}.dmg"
   hdiutil create -volname "llmmesh" -srcfolder "$APP_DIR" -ov -format UDZO "$DMG_PATH"
   echo "Built DMG: $DMG_PATH"
 fi

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"os/signal"
 	"runtime"
@@ -25,9 +26,14 @@ func waitForSignal(app *DesktopApp) {
 	app.Shutdown()
 }
 
-func runWithTray(app *DesktopApp, openOnStart bool, appWindow bool) {
+func runWithTray(app *DesktopApp, openOnStart bool, appWindow bool, printedBootstrap bool) {
 	if !hasLinuxTraySession() {
 		app.logger.Warn("no graphical D-Bus tray session detected; running in headless mode")
+		if !printedBootstrap {
+			if u, err := app.DashboardBootstrapURL(); err == nil {
+				fmt.Printf("Dashboard (single-use, valid 120s): %s\n", u)
+			}
+		}
 		waitForSignal(app)
 		return
 	}

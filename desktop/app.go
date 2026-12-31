@@ -136,8 +136,8 @@ func NewDesktopApp(opts AppOptions) (*DesktopApp, error) {
 		FollowInterval:      30 * time.Second,
 		ProbeInterval:       opts.ProbeInterval,
 		Logger:              logger,
-		OnClusterConfigChanged: func(update server.ClusterRuntimeUpdate) {
-			app.handleClusterUpdate(update)
+		OnClusterConfigChanged: func(update server.ClusterRuntimeUpdate) error {
+			return app.handleClusterUpdate(update)
 		},
 	})
 
@@ -154,6 +154,7 @@ func (a *DesktopApp) Start() error {
 	a.localAddr = ln.Addr().String()
 	a.localHTTP = a.srv.NewHTTPServer(a.localAddr)
 	a.localHTTPMu.Unlock()
+	a.srv.SetLocalListenAddr(a.localAddr)
 
 	a.localWG.Add(1)
 	go func() {
@@ -166,12 +167,26 @@ func (a *DesktopApp) Start() error {
 	a.srv.StartFollowerLoop(a.rootCtx)
 	a.srv.StartProberLoop(a.rootCtx)
 
-	// If already initialized with a non-loopback primary URL on this machine, try binding it cleanly.
+	// If already initialized with a non-loopback primary or follower address on this machine, try binding it cleanly.
 	if a.srv.IsInitialized() {
 		if envMap, err := setup.ReadEnvFile(setup.CredentialsPath(a.configDir)); err == nil {
-			if p := strings.TrimSpace(envMap["LLMMESH_PRIMARY_URL"]); p != "" && !a.srv.IsReadOnly() {
-				if addr := hostPortFromURL(p); addr != "" && addr != a.LocalAddr() && isLocalBindableIP(addr) {
-					_ = a.bindClusterListener(addr)
+			if !a.srv.IsReadOnly() {
+				if p := strings.TrimSpace(envMap["LLMMESH_PRIMARY_URL"]); p != "" {
+					if addr := hostPortFromURL(p); addr != "" && addr != a.LocalAddr() && isLocalBindableIP(addr) {
+						if err := a.bindClusterListener(addr); err != nil {
+							a.logger.Warn("cluster listener bind skipped/failed", "addr", addr, "error", err)
+						}
+					}
+				}
+			} else if servers := strings.TrimSpace(envMap["LLMMESH_SERVERS"]); servers != "" {
+				for _, entry := range strings.Split(servers, ",") {
+					if addr := hostPortFromURL(entry); addr != "" && addr != a.LocalAddr() && isLocalBindableIP(addr) {
+						if err := a.bindClusterListener(addr); err != nil {
+							a.logger.Warn("follower cluster listener bind skipped/failed", "addr", addr, "error", err)
+						} else {
+							break
+						}
+					}
 				}
 			}
 		}
@@ -185,14 +200,16 @@ func (a *DesktopApp) Start() error {
 	return nil
 }
 
-func (a *DesktopApp) handleClusterUpdate(update server.ClusterRuntimeUpdate) {
+func (a *DesktopApp) handleClusterUpdate(update server.ClusterRuntimeUpdate) error {
 	addr := strings.TrimSpace(update.ClusterListenAddr)
 	if addr == "" || addr == a.LocalAddr() {
-		return
+		return nil
 	}
 	if err := a.bindClusterListener(addr); err != nil {
 		a.logger.Warn("cluster listener bind skipped/failed", "addr", addr, "error", err)
+		return err
 	}
+	return nil
 }
 
 func (a *DesktopApp) bindClusterListener(addr string) error {
