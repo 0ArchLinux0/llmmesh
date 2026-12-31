@@ -55,8 +55,8 @@ jobs:
           VERSION: ${{ github.ref_name }}
         run: |
           (cd desktop && CGO_ENABLED=0 go vet ./... && go test -race -count=1 ./...)
-          GOARCH=amd64 VERSION="${VERSION}" OUT_DIR=dist bash desktop/packaging/build-linux-bundle.sh
-          GOARCH=arm64 VERSION="${VERSION}" OUT_DIR=dist bash desktop/packaging/build-linux-bundle.sh
+          GOARCH=amd64 VERSION="${VERSION}" OUT_DIR="$PWD/dist" bash desktop/packaging/build-linux-bundle.sh
+          GOARCH=arm64 VERSION="${VERSION}" OUT_DIR="$PWD/dist" bash desktop/packaging/build-linux-bundle.sh
           rm -rf "dist/llmmesh-desktop-${VERSION}-linux-amd64" "dist/llmmesh-desktop-${VERSION}-linux-arm64"
           ls -lh dist/
 
@@ -90,8 +90,8 @@ jobs:
           VERSION: ${{ github.ref_name }}
         run: |
           mkdir -p dist
-          VERSION="${VERSION}" CREATE_DMG=1 OUT_DIR=dist bash desktop/packaging/build-macos-app.sh
-          ditto -c -k --sequesterRsrc --keepParent dist/llmmesh.app "dist/llmmesh-${VERSION}-darwin-arm64.app.zip"
+          VERSION="${VERSION}" CREATE_DMG=1 OUT_DIR="$PWD/dist" bash desktop/packaging/build-macos-app.sh
+          ditto -c -k --sequesterRsrc --keepParent dist/llmmesh.app "dist/llmmesh-desktop-${VERSION}-darwin-arm64.app.zip"
           rm -rf dist/llmmesh.app
           ls -lh dist/
 

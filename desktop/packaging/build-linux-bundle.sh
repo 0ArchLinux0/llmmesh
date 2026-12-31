@@ -3,6 +3,8 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 OUT_DIR="${OUT_DIR:-$ROOT_DIR/dist}"
+mkdir -p "$OUT_DIR"
+OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 VERSION="${VERSION:-0.3.0-dev}"
 ARCH="${GOARCH:-amd64}"
 BUNDLE_NAME="llmmesh-desktop-${VERSION}-linux-${ARCH}"

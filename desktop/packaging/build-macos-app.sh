@@ -3,6 +3,8 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 OUT_DIR="${OUT_DIR:-$ROOT_DIR/dist}"
+mkdir -p "$OUT_DIR"
+OUT_DIR="$(cd "$OUT_DIR" && pwd)"
 APP_NAME="llmmesh.app"
 APP_DIR="$OUT_DIR/$APP_NAME"
 VERSION="${VERSION:-0.3.0-dev}"
@@ -50,7 +52,7 @@ EOF
 echo "Built macOS bundle: $APP_DIR"
 
 if command -v hdiutil >/dev/null 2>&1 && [[ "${CREATE_DMG:-0}" == "1" ]]; then
-  DMG_PATH="$OUT_DIR/llmmesh-${VERSION}-darwin-${ARCH}.dmg"
+  DMG_PATH="$OUT_DIR/llmmesh-desktop-${VERSION}-darwin-${ARCH}.dmg"
   hdiutil create -volname "llmmesh" -srcfolder "$APP_DIR" -ov -format UDZO "$DMG_PATH"
   echo "Built DMG: $DMG_PATH"
 fi
