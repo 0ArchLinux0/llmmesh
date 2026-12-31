@@ -24,6 +24,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/0ArchLinux0/llmmesh/internal/actions"
+	"github.com/0ArchLinux0/llmmesh/internal/buildinfo"
 	"github.com/0ArchLinux0/llmmesh/internal/exporter"
 	"github.com/0ArchLinux0/llmmesh/internal/model"
 	"github.com/0ArchLinux0/llmmesh/internal/prober"
@@ -33,7 +34,7 @@ import (
 )
 
 var (
-	version = "0.2.0"
+	version = "dev"
 	commit  = "dev"
 	date    = "unknown"
 )
@@ -68,8 +69,9 @@ func main() {
 	case "probe":
 		err = runProbe(args)
 	case "version", "-v", "--version":
+		v, c, d := buildinfo.Resolve(version, commit, date)
 		fmt.Printf("llmmesh %s (commit=%s, built=%s, %s, %s/%s)\n",
-			version, commit, date, runtime.Version(), runtime.GOOS, runtime.GOARCH)
+			v, c, d, runtime.Version(), runtime.GOOS, runtime.GOARCH)
 		return
 	case "help", "-h", "--help":
 		printUsage()
@@ -337,8 +339,9 @@ func runServe(args []string) error {
 		Transport:     parseTransport(*transport),
 	})
 	modeCtrl := actions.NewController(*enableMode, nil)
+	resolvedVersion, _, _ := buildinfo.Resolve(version, commit, date)
 	srv := server.New(st, pr, modeCtrl, server.Config{
-		Version:             version,
+		Version:             resolvedVersion,
 		Hostname:            *hostname,
 		APIToken:            strings.TrimSpace(*apiToken),
 		RequireAuthRead:     *requireAuthRead,

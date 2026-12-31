@@ -6,10 +6,12 @@ import (
 	"os"
 	"runtime"
 	"time"
+
+	"github.com/0ArchLinux0/llmmesh/internal/buildinfo"
 )
 
 var (
-	version = "0.3.0-dev"
+	version = "dev"
 	commit  = "dev"
 	date    = "unknown"
 )
@@ -28,14 +30,16 @@ func main() {
 	showVersion := flag.Bool("version", false, "Print version and exit")
 	flag.Parse()
 
+	resolvedVersion, resolvedCommit, resolvedDate := buildinfo.Resolve(version, commit, date)
+
 	if *showVersion {
 		fmt.Printf("llmmesh-desktop %s (commit=%s, built=%s, %s, %s/%s)\n",
-			version, commit, date, runtime.Version(), runtime.GOOS, runtime.GOARCH)
+			resolvedVersion, resolvedCommit, resolvedDate, runtime.Version(), runtime.GOOS, runtime.GOARCH)
 		return
 	}
 
 	app, err := NewDesktopApp(AppOptions{
-		Version:       version,
+		Version:       resolvedVersion,
 		LocalListen:   *localListen,
 		DataDir:       *dataDir,
 		ConfigDir:     *configDir,

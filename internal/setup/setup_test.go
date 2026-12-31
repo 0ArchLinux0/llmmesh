@@ -293,6 +293,39 @@ func TestAutostartRenderAndToggle(t *testing.T) {
 	if _, err := SetAutostart(cfg, true); err != nil {
 		t.Fatalf("SetAutostart(true): %v", err)
 	}
+	rawLinux, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read linux desktop file: %v", err)
+	}
+	if !strings.Contains(string(rawLinux), "Exec=/opt/llmmesh/llmmesh-desktop --no-browser\n") {
+		t.Fatalf("expected --no-browser in linux .desktop:\n%s", string(rawLinux))
+	}
+
+	// Verify re-enabling overwrites an older entry lacking --no-browser atomically.
+	if err := os.WriteFile(path, []byte("[Desktop Entry]\nExec=/opt/llmmesh/llmmesh-desktop\n"), 0o644); err != nil {
+		t.Fatalf("write legacy desktop file: %v", err)
+	}
+	if _, err := SetAutostart(cfg, true); err != nil {
+		t.Fatalf("re-enable SetAutostart(true): %v", err)
+	}
+	rawLinux, _ = os.ReadFile(path)
+	if !strings.Contains(string(rawLinux), "Exec=/opt/llmmesh/llmmesh-desktop --no-browser\n") {
+		t.Fatalf("expected legacy linux .desktop to be overwritten with --no-browser:\n%s", string(rawLinux))
+	}
+
+	// Verify path with spaces is quoted cleanly with --no-browser.
+	_, spacedBody, err := RenderAutostart(AutostartConfig{
+		GOOS:        "linux",
+		OverrideDir: dir,
+		Executable:  "/opt/my app/llmmesh-desktop",
+	})
+	if err != nil {
+		t.Fatalf("RenderAutostart spaced linux: %v", err)
+	}
+	if !strings.Contains(spacedBody, `Exec="/opt/my app/llmmesh-desktop" --no-browser`+"\n") {
+		t.Fatalf("expected quoted spaced Exec with --no-browser:\n%s", spacedBody)
+	}
+
 	enabled, _, err = AutostartStatus(cfg)
 	if err != nil || !enabled {
 		t.Fatalf("expected autostart enabled after write: enabled=%v err=%v", enabled, err)
@@ -305,16 +338,41 @@ func TestAutostartRenderAndToggle(t *testing.T) {
 		t.Fatalf("expected autostart disabled after remove: enabled=%v err=%v", enabled, err)
 	}
 
-	macPath, macBody, err := RenderAutostart(AutostartConfig{
+	macCfg := AutostartConfig{
+		GOOS:        "darwin",
+		HomeDir:     "/Users/example",
+		OverrideDir: dir,
+		Executable:  "/Applications/llmmesh.app/Contents/MacOS/llmmesh-desktop",
+	}
+	macPath, macBody, err := RenderAutostart(macCfg)
+	if err != nil {
+		t.Fatalf("RenderAutostart darwin: %v", err)
+	}
+	if !strings.HasSuffix(macPath, "com.llmmesh.desktop.plist") ||
+		!strings.Contains(macBody, "com.llmmesh.desktop") ||
+		!strings.Contains(macBody, "<string>/Applications/llmmesh.app/Contents/MacOS/llmmesh-desktop</string>") ||
+		!strings.Contains(macBody, "<string>--no-browser</string>") {
+		t.Fatalf("unexpected macOS autostart output: %s\n%s", macPath, macBody)
+	}
+	// Verify re-enabling overwrites an older macOS plist lacking --no-browser atomically.
+	if err := os.WriteFile(macPath, []byte("<plist><dict><key>ProgramArguments</key><array><string>/Applications/llmmesh.app/Contents/MacOS/llmmesh-desktop</string></array></dict></plist>"), 0o644); err != nil {
+		t.Fatalf("write legacy mac plist: %v", err)
+	}
+	if _, err := SetAutostart(macCfg, true); err != nil {
+		t.Fatalf("SetAutostart darwin overwrite: %v", err)
+	}
+	rawMac, err := os.ReadFile(macPath)
+	if err != nil || !strings.Contains(string(rawMac), "<string>--no-browser</string>") {
+		t.Fatalf("expected legacy macOS plist to be overwritten with --no-browser: err=%v\n%s", err, string(rawMac))
+	}
+	// Default (no OverrideDir) path resolves to Library/LaunchAgents/com.llmmesh.desktop.plist.
+	defaultMacPath, _, err := RenderAutostart(AutostartConfig{
 		GOOS:       "darwin",
 		HomeDir:    "/Users/example",
 		Executable: "/Applications/llmmesh.app/Contents/MacOS/llmmesh-desktop",
 	})
-	if err != nil {
-		t.Fatalf("RenderAutostart darwin: %v", err)
-	}
-	if !strings.HasSuffix(macPath, "Library/LaunchAgents/com.llmmesh.desktop.plist") || !strings.Contains(macBody, "com.llmmesh.desktop") {
-		t.Fatalf("unexpected macOS autostart output: %s\n%s", macPath, macBody)
+	if err != nil || !strings.HasSuffix(defaultMacPath, "Library/LaunchAgents/com.llmmesh.desktop.plist") {
+		t.Fatalf("unexpected default macOS autostart path: %s err=%v", defaultMacPath, err)
 	}
 }
 
