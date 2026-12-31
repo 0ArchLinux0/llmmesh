@@ -40,3 +40,57 @@ jobs:
           CGO_ENABLED=0 GOOS=linux  GOARCH=amd64 go build -trimpath -o dist/llmmesh-linux-amd64  ./cmd/llmmesh
           CGO_ENABLED=0 GOOS=linux  GOARCH=arm64 go build -trimpath -o dist/llmmesh-linux-arm64  ./cmd/llmmesh
           ls -lh dist/
+
+  verify-desktop-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "stable"
+
+      - name: Vet desktop module (CGO_ENABLED=0)
+        working-directory: desktop
+        run: CGO_ENABLED=0 go vet ./...
+
+      - name: Test desktop module with race detector
+        working-directory: desktop
+        run: go test -race -count=1 ./...
+
+      - name: Build desktop binaries (Linux amd64 & arm64, CGO_ENABLED=0)
+        working-directory: desktop
+        run: |
+          mkdir -p ../dist
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o ../dist/llmmesh-desktop-linux-amd64 .
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -o ../dist/llmmesh-desktop-linux-arm64 .
+          bash -n packaging/build-linux-bundle.sh packaging/build-macos-app.sh
+          ls -lh ../dist/
+
+  verify-desktop-macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "stable"
+
+      - name: Vet desktop module (CGO_ENABLED=1)
+        working-directory: desktop
+        run: CGO_ENABLED=1 go vet ./...
+
+      - name: Test desktop module with race detector (CGO_ENABLED=1)
+        working-directory: desktop
+        run: CGO_ENABLED=1 go test -race -count=1 ./...
+
+      - name: Build macOS .app bundle (CGO_ENABLED=1)
+        run: |
+          VERSION=v0.0.0-ci OUT_DIR=/tmp/llmmesh-ci-macos bash desktop/packaging/build-macos-app.sh
+          /tmp/llmmesh-ci-macos/llmmesh.app/Contents/MacOS/llmmesh-desktop --version
+          file /tmp/llmmesh-ci-macos/llmmesh.app/Contents/MacOS/llmmesh-desktop
+          rm -rf /tmp/llmmesh-ci-macos

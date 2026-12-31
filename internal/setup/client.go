@@ -11,9 +11,36 @@ import (
 	"strings"
 	"time"
 
+	"github.com/0ArchLinux0/llmmesh/internal/exporter"
 	"github.com/0ArchLinux0/llmmesh/internal/model"
-	"github.com/0ArchLinux0/llmmesh/internal/server"
 )
+
+// StatusInfo mirrors server.StatusResponse without creating an import cycle.
+type StatusInfo struct {
+	Version              string     `json:"version"`
+	Hostname             string     `json:"hostname"`
+	NodesTotal           int        `json:"nodes_total"`
+	NodesOnline          int        `json:"nodes_online"`
+	RolesTotal           int        `json:"roles_total"`
+	AuthEnabled          bool       `json:"auth_enabled"`
+	AuthReadRequired     bool       `json:"auth_read_required"`
+	ModeControlEnabled   bool       `json:"mode_control_enabled"`
+	ReadOnly             bool       `json:"read_only"`
+	FollowPrimary        string     `json:"follow_primary,omitempty"`
+	FollowLastSync       *time.Time `json:"follow_last_sync,omitempty"`
+	FollowLastError      string     `json:"follow_last_error,omitempty"`
+	ProbeIntervalSeconds int        `json:"probe_interval_seconds"`
+	UptimeSeconds        int64      `json:"uptime_seconds"`
+	StartedAt            time.Time  `json:"started_at"`
+}
+
+// NodeView mirrors server.NodeView without creating an import cycle.
+type NodeView struct {
+	Node       model.Node                `json:"node"`
+	Snapshot   *model.ProbeSnapshot      `json:"snapshot,omitempty"`
+	Endpoint   exporter.ResolvedEndpoint `json:"endpoint"`
+	ActiveMode string                    `json:"active_mode,omitempty"`
+}
 
 const (
 	defaultClientTimeout = 5 * time.Second
@@ -71,9 +98,9 @@ func doJSONRequest(ctx context.Context, client *http.Client, method, fullURL, to
 }
 
 // FetchStatus calls GET /api/v1/status.
-func FetchStatus(ctx context.Context, baseURL, token string) (server.StatusResponse, int, error) {
+func FetchStatus(ctx context.Context, baseURL, token string) (StatusInfo, int, error) {
 	base := strings.TrimRight(baseURL, "/")
-	var st server.StatusResponse
+	var st StatusInfo
 	code, err := doJSONRequest(ctx, newHTTPClient(defaultClientTimeout), http.MethodGet, base+"/api/v1/status", token, nil, &st)
 	return st, code, err
 }
@@ -87,9 +114,9 @@ func FetchState(ctx context.Context, baseURL, token string) (model.StateFile, in
 }
 
 // FetchNodes calls GET /api/v1/nodes.
-func FetchNodes(ctx context.Context, baseURL, token string) ([]server.NodeView, int, error) {
+func FetchNodes(ctx context.Context, baseURL, token string) ([]NodeView, int, error) {
 	base := strings.TrimRight(baseURL, "/")
-	var views []server.NodeView
+	var views []NodeView
 	code, err := doJSONRequest(ctx, newHTTPClient(defaultClientTimeout), http.MethodGet, base+"/api/v1/nodes", token, nil, &views)
 	return views, code, err
 }

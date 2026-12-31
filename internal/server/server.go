@@ -20,9 +20,18 @@ import (
 	"github.com/0ArchLinux0/llmmesh/internal/exporter"
 	"github.com/0ArchLinux0/llmmesh/internal/model"
 	"github.com/0ArchLinux0/llmmesh/internal/prober"
+	"github.com/0ArchLinux0/llmmesh/internal/setup"
 	"github.com/0ArchLinux0/llmmesh/internal/store"
 	"github.com/0ArchLinux0/llmmesh/internal/web"
 )
+
+// ClusterRuntimeUpdate notifies a desktop host when init-primary or join updates cluster topology.
+type ClusterRuntimeUpdate struct {
+	Mode              string
+	ClusterListenAddr string
+	PrimaryURL        string
+	APIToken          string
+}
 
 const (
 	defaultProbeInterval  = 15 * time.Second
@@ -34,18 +43,29 @@ const (
 
 // Config configures the llmmesh HTTP control plane server.
 type Config struct {
-	Version           string
-	Hostname          string
-	APIToken          string
-	RequireAuthRead   bool
-	AllowSecretExport bool
-	ProbeInterval     time.Duration
-	ReadOnly          bool
-	FollowPrimary     string
-	FollowInterval    time.Duration
-	FollowToken       string
-	FollowHTTPClient  *http.Client
-	Logger            *slog.Logger
+	Version                string
+	Hostname               string
+	APIToken               string
+	RequireAuthRead        bool
+	AllowSecretExport      bool
+	EnableLocalSetupAPI    bool
+	Initialized            *bool
+	ConfigDir              string
+	OMPDir                 string
+	AutostartDir           string
+	DesktopExecutable      string
+	DesktopArgs            []string
+	LocalListenAddr        string
+	ClusterListenAddr      string
+	PrimaryURL             string
+	OnClusterConfigChanged func(ClusterRuntimeUpdate) error
+	ProbeInterval          time.Duration
+	ReadOnly               bool
+	FollowPrimary          string
+	FollowInterval         time.Duration
+	FollowToken            string
+	FollowHTTPClient       *http.Client
+	Logger                 *slog.Logger
 }
 
 // NodeView enriches a static Node with its RAM ProbeSnapshot and host-aware endpoint.
@@ -94,15 +114,32 @@ type Server struct {
 	startedAt    time.Time
 	handler      http.Handler
 
+	stateMu           sync.RWMutex
+	apiToken          string
+	readOnly          bool
+	followPrimary     string
+	followToken       string
+	followInterval    time.Duration
+	initialized       bool
+	primaryURL        string
+	localListenAddr   string
+	clusterListenAddr string
+
 	probeWG       sync.WaitGroup
 	probeFlightMu sync.Mutex
 	probeInFlight *probeFlight
 
 	followWG        sync.WaitGroup
+	followCancelMu  sync.Mutex
+	followCancel    context.CancelFunc
 	followMu        sync.RWMutex
 	followETag      string
 	followLastSync  time.Time
 	followLastError string
+
+	nonceMu sync.Mutex
+	nonces  map[string]time.Time
+	nowFn   func() time.Time
 }
 
 // New constructs a Server ready to mount on an http.Server or httptest.Server.
@@ -128,8 +165,22 @@ func New(st *store.Store, pr *prober.Prober, modes *actions.Controller, cfg Conf
 	if cfg.FollowInterval <= 0 {
 		cfg.FollowInterval = defaultFollowInterval
 	}
+	cfg.APIToken = strings.TrimSpace(cfg.APIToken)
+	if cfg.EnableLocalSetupAPI && cfg.APIToken == "" {
+		gen, err := setup.GenerateAPIToken()
+		if err != nil {
+			panic(fmt.Sprintf("llmmesh: failed to generate API token for local setup API: %v", err))
+		}
+		cfg.APIToken = gen
+	}
 	if strings.TrimSpace(cfg.FollowToken) == "" {
-		cfg.FollowToken = strings.TrimSpace(cfg.APIToken)
+		cfg.FollowToken = cfg.APIToken
+	}
+	initVal := true
+	if cfg.Initialized != nil {
+		initVal = *cfg.Initialized
+	} else if cfg.EnableLocalSetupAPI {
+		initVal = len(st.ListNodes()) > 0 || cfg.FollowPrimary != ""
 	}
 	logger := cfg.Logger
 	if logger == nil {
@@ -147,18 +198,103 @@ func New(st *store.Store, pr *prober.Prober, modes *actions.Controller, cfg Conf
 	}
 
 	s := &Server{
-		cfg:          cfg,
-		store:        st,
-		prober:       pr,
-		modes:        modes,
-		ompExp:       exporter.NewOMPExporter(),
-		jsonExp:      exporter.NewJSONSDKExporter(),
-		followClient: followClient,
-		logger:       logger,
-		startedAt:    time.Now().UTC(),
+		cfg:               cfg,
+		store:             st,
+		prober:            pr,
+		modes:             modes,
+		ompExp:            exporter.NewOMPExporter(),
+		jsonExp:           exporter.NewJSONSDKExporter(),
+		followClient:      followClient,
+		logger:            logger,
+		startedAt:         time.Now().UTC(),
+		apiToken:          cfg.APIToken,
+		readOnly:          cfg.ReadOnly,
+		followPrimary:     cfg.FollowPrimary,
+		followToken:       strings.TrimSpace(cfg.FollowToken),
+		followInterval:    cfg.FollowInterval,
+		initialized:       initVal,
+		primaryURL:        strings.TrimRight(strings.TrimSpace(cfg.PrimaryURL), "/"),
+		localListenAddr:   strings.TrimSpace(cfg.LocalListenAddr),
+		clusterListenAddr: strings.TrimSpace(cfg.ClusterListenAddr),
+		nonces:            make(map[string]time.Time),
+		nowFn:             time.Now,
 	}
 	s.handler = s.buildRouter()
 	return s
+}
+
+// APIToken returns the current Bearer API token safely.
+func (s *Server) APIToken() string {
+	s.stateMu.RLock()
+	defer s.stateMu.RUnlock()
+	return s.apiToken
+}
+
+// SetAPIToken updates the runtime Bearer API token safely.
+func (s *Server) SetAPIToken(tok string) {
+	s.stateMu.Lock()
+	s.apiToken = strings.TrimSpace(tok)
+	s.stateMu.Unlock()
+}
+
+// IsInitialized reports whether the server has been initialized as Primary or Follower.
+func (s *Server) IsInitialized() bool {
+	s.stateMu.RLock()
+	defer s.stateMu.RUnlock()
+	return s.initialized
+}
+
+// SetInitialized updates the initialized flag safely.
+func (s *Server) SetInitialized(v bool) {
+	s.stateMu.Lock()
+	s.initialized = v
+	s.stateMu.Unlock()
+}
+
+// SetLocalListenAddr updates the resolved local loopback UI listen address (e.g. after binding :0).
+func (s *Server) SetLocalListenAddr(addr string) {
+	s.stateMu.Lock()
+	s.localListenAddr = strings.TrimSpace(addr)
+	s.stateMu.Unlock()
+}
+
+func (s *Server) currentLocalListenAddr() string {
+	s.stateMu.RLock()
+	defer s.stateMu.RUnlock()
+	return s.localListenAddr
+}
+
+func (s *Server) currentClusterListenAddr() string {
+	s.stateMu.RLock()
+	defer s.stateMu.RUnlock()
+	return s.clusterListenAddr
+}
+
+// IsReadOnly reports whether mutating cluster endpoints are disabled.
+func (s *Server) IsReadOnly() bool {
+	s.stateMu.RLock()
+	defer s.stateMu.RUnlock()
+	return s.readOnly
+}
+
+// ProbeClusterNow executes a singleflight-coalesced probe across all registered nodes.
+func (s *Server) ProbeClusterNow(ctx context.Context) []model.ProbeSnapshot {
+	return s.probeCluster(ctx)
+}
+
+func (s *Server) currentFollowConfig() (primary string, token string, interval time.Duration) {
+	s.stateMu.RLock()
+	defer s.stateMu.RUnlock()
+	return s.followPrimary, s.followToken, s.followInterval
+}
+
+func (s *Server) currentPrimaryURL() string {
+	s.stateMu.RLock()
+	defer s.stateMu.RUnlock()
+	if s.followPrimary != "" {
+		return s.followPrimary
+	}
+	return s.primaryURL
 }
 
 // Handler returns the root http.Handler with middleware attached.
@@ -209,23 +345,63 @@ func (s *Server) WaitProberLoop() {
 // StartFollowerLoop launches the periodic read-only state mirroring loop against FollowPrimary.
 // No-op when FollowPrimary is empty.
 func (s *Server) StartFollowerLoop(ctx context.Context) {
-	if s.cfg.FollowPrimary == "" {
+	primary, _, interval := s.currentFollowConfig()
+	if primary == "" {
 		return
 	}
+	s.startFollowerWithInterval(ctx, interval)
+}
+
+// StartOrRestartFollower transitions the server into read-only Follower mode and (re)starts syncing.
+func (s *Server) StartOrRestartFollower(ctx context.Context, primary, token string, interval time.Duration) {
+	primary = strings.TrimRight(strings.TrimSpace(primary), "/")
+	if interval <= 0 {
+		interval = defaultFollowInterval
+	}
+	s.stateMu.Lock()
+	s.followPrimary = primary
+	s.followToken = strings.TrimSpace(token)
+	s.followInterval = interval
+	s.readOnly = primary != ""
+	s.primaryURL = primary
+	s.stateMu.Unlock()
+
+	s.followCancelMu.Lock()
+	if s.followCancel != nil {
+		s.followCancel()
+		s.followCancel = nil
+	}
+	s.followCancelMu.Unlock()
+	s.followWG.Wait()
+
+	if primary != "" {
+		s.startFollowerWithInterval(ctx, interval)
+	}
+}
+
+func (s *Server) startFollowerWithInterval(parent context.Context, interval time.Duration) {
+	if interval <= 0 {
+		interval = defaultFollowInterval
+	}
+	loopCtx, cancel := context.WithCancel(parent)
+	s.followCancelMu.Lock()
+	s.followCancel = cancel
+	s.followCancelMu.Unlock()
+
 	s.followWG.Add(1)
 	go func() {
 		defer s.followWG.Done()
-		_ = s.SyncFromPrimaryOnce(ctx)
+		_ = s.SyncFromPrimaryOnce(loopCtx)
 
-		ticker := time.NewTicker(s.cfg.FollowInterval)
+		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 
 		for {
 			select {
-			case <-ctx.Done():
+			case <-loopCtx.Done():
 				return
 			case <-ticker.C:
-				_ = s.SyncFromPrimaryOnce(ctx)
+				_ = s.SyncFromPrimaryOnce(loopCtx)
 			}
 		}
 	}()
@@ -233,6 +409,12 @@ func (s *Server) StartFollowerLoop(ctx context.Context) {
 
 // WaitFollowerLoop blocks until the follower mirror goroutine exits.
 func (s *Server) WaitFollowerLoop() {
+	s.followCancelMu.Lock()
+	if s.followCancel != nil {
+		s.followCancel()
+		s.followCancel = nil
+	}
+	s.followCancelMu.Unlock()
 	s.followWG.Wait()
 }
 
@@ -242,20 +424,21 @@ func (s *Server) WaitFollowerLoop() {
 // On 304 Not Modified it updates follow_last_sync in RAM without touching disk.
 // On error it preserves existing state.json and records follow_last_error in RAM.
 func (s *Server) SyncFromPrimaryOnce(ctx context.Context) error {
-	if s.cfg.FollowPrimary == "" {
+	primary, followTok, _ := s.currentFollowConfig()
+	if primary == "" {
 		return nil
 	}
 
 	reqCtx, cancel := context.WithTimeout(ctx, followRequestTimeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, s.cfg.FollowPrimary+"/api/v1/state", nil)
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, primary+"/api/v1/state", nil)
 	if err != nil {
 		s.recordFollowError(err)
 		return err
 	}
 	req.Header.Set("Accept", "application/json")
-	if tok := strings.TrimSpace(s.cfg.FollowToken); tok != "" {
+	if tok := strings.TrimSpace(followTok); tok != "" {
 		req.Header.Set("Authorization", "Bearer "+tok)
 	}
 	s.followMu.RLock()
@@ -399,6 +582,19 @@ func (s *Server) buildRouter() http.Handler {
 	mux.HandleFunc("GET /{$}", s.handleIndex)
 	mux.HandleFunc("GET /healthz", s.handleHealthz)
 
+	// Local desktop bootstrap & GUI setup APIs (strict 4-layer guard inside handlers)
+	mux.HandleFunc("POST /api/v1/auth/bootstrap", s.handleAuthBootstrap)
+	mux.HandleFunc("GET /api/v1/setup/state", s.requireLocalSetupAPI(true, s.handleSetupState))
+	mux.HandleFunc("POST /api/v1/setup/check-port", s.requireLocalSetupAPI(false, s.handleSetupCheckPort))
+	mux.HandleFunc("POST /api/v1/setup/scan", s.requireLocalSetupAPI(false, s.handleSetupScan))
+	mux.HandleFunc("POST /api/v1/setup/init-primary", s.requireLocalSetupAPI(false, s.handleSetupInitPrimary))
+	mux.HandleFunc("POST /api/v1/setup/join", s.requireLocalSetupAPI(false, s.handleSetupJoin))
+	mux.HandleFunc("GET /api/v1/setup/invite", s.requireLocalSetupAPI(false, s.handleSetupInvite))
+	mux.HandleFunc("POST /api/v1/setup/connect/omp", s.requireLocalSetupAPI(false, s.handleSetupConnectOMP))
+	mux.HandleFunc("GET /api/v1/setup/doctor", s.requireLocalSetupAPI(false, s.handleSetupDoctor))
+	mux.HandleFunc("GET /api/v1/setup/autostart", s.requireLocalSetupAPI(false, s.handleSetupGetAutostart))
+	mux.HandleFunc("POST /api/v1/setup/autostart", s.requireLocalSetupAPI(false, s.handleSetupSetAutostart))
+
 	// Control plane status, HA state export, & cluster probe
 	mux.HandleFunc("GET /api/v1/status", s.handleStatus)
 	mux.HandleFunc("GET /api/v1/state", s.handleGetState)
@@ -431,7 +627,7 @@ func (s *Server) buildRouter() http.Handler {
 
 func (s *Server) requireWritable(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if s.cfg.ReadOnly {
+		if s.IsReadOnly() {
 			w.Header().Set("Allow", "GET, HEAD")
 			writeError(w, http.StatusMethodNotAllowed, "server is in read-only follower mode")
 			return
@@ -450,8 +646,13 @@ func (s *Server) securityHeadersMiddleware(next http.Handler) http.Handler {
 }
 
 func (s *Server) authMiddleware(next http.Handler) http.Handler {
-	token := s.cfg.APIToken
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Local setup and bootstrap endpoints enforce their own stricter loopback + CSRF + nonce/Bearer guards.
+		if r.URL.Path == "/api/v1/auth/bootstrap" || strings.HasPrefix(r.URL.Path, "/api/v1/setup/") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		token := s.APIToken()
 		if token == "" {
 			next.ServeHTTP(w, r)
 			return
@@ -526,17 +727,23 @@ func (s *Server) handleStatus(w http.ResponseWriter, _ *http.Request) {
 	lastErr := s.followLastError
 	s.followMu.RUnlock()
 
+	s.stateMu.RLock()
+	tok := s.apiToken
+	readOnly := s.readOnly
+	followPrimary := s.followPrimary
+	s.stateMu.RUnlock()
+
 	writeJSON(w, http.StatusOK, StatusResponse{
 		Version:              s.cfg.Version,
 		Hostname:             s.cfg.Hostname,
 		NodesTotal:           len(nodes),
 		NodesOnline:          online,
 		RolesTotal:           len(roles),
-		AuthEnabled:          s.cfg.APIToken != "",
-		AuthReadRequired:     s.cfg.APIToken != "" && s.cfg.RequireAuthRead,
+		AuthEnabled:          tok != "",
+		AuthReadRequired:     tok != "" && s.cfg.RequireAuthRead,
 		ModeControlEnabled:   s.modes.Enabled(),
-		ReadOnly:             s.cfg.ReadOnly,
-		FollowPrimary:        s.cfg.FollowPrimary,
+		ReadOnly:             readOnly,
+		FollowPrimary:        followPrimary,
 		FollowLastSync:       lastSync,
 		FollowLastError:      lastErr,
 		ProbeIntervalSeconds: int(s.cfg.ProbeInterval.Seconds()),
@@ -881,12 +1088,13 @@ func (s *Server) handleExportJSON(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusForbidden, "secret export is disabled (start server with --allow-secret-export)")
 			return
 		}
-		if s.cfg.APIToken == "" {
+		tok := s.APIToken()
+		if tok == "" {
 			writeError(w, http.StatusForbidden, "secret export requires LLMMESH_API_TOKEN to be configured")
 			return
 		}
 		provided, ok := extractBearerToken(r.Header.Get("Authorization"))
-		if !ok || subtle.ConstantTimeCompare([]byte(provided), []byte(s.cfg.APIToken)) != 1 {
+		if !ok || subtle.ConstantTimeCompare([]byte(provided), []byte(tok)) != 1 {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="llmmesh"`)
 			writeError(w, http.StatusUnauthorized, "unauthorized: valid Bearer token required for include_secrets=1")
 			return

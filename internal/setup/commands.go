@@ -19,7 +19,6 @@ import (
 	ompextension "github.com/0ArchLinux0/llmmesh/integrations/omp-extension"
 	"github.com/0ArchLinux0/llmmesh/internal/exporter"
 	"github.com/0ArchLinux0/llmmesh/internal/model"
-	"github.com/0ArchLinux0/llmmesh/internal/server"
 	"github.com/0ArchLinux0/llmmesh/internal/store"
 )
 
@@ -391,7 +390,7 @@ func RunJoin(ctx context.Context, opts JoinOptions, stdout, stderr io.Writer) er
 	}
 }
 
-func runJoinFollower(inv InvitePayload, stResp server.StatusResponse, pulledState model.StateFile, opts JoinOptions, stdout io.Writer) error {
+func runJoinFollower(inv InvitePayload, stResp StatusInfo, pulledState model.StateFile, opts JoinOptions, stdout io.Writer) error {
 	if opts.Port == 0 {
 		opts.Port = 8480
 	}
@@ -500,7 +499,7 @@ func runJoinFollower(inv InvitePayload, stResp server.StatusResponse, pulledStat
 	return nil
 }
 
-func runJoinWorker(ctx context.Context, inv InvitePayload, stResp server.StatusResponse, opts JoinOptions, stdout io.Writer) error {
+func runJoinWorker(ctx context.Context, inv InvitePayload, stResp StatusInfo, opts JoinOptions, stdout io.Writer) error {
 	hostname := defaultHost(opts.Hostname)
 	netInfo := DetectLocalNetwork()
 
@@ -815,6 +814,101 @@ func shellSingleQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
+// ConnectOMPResult summarizes files written and warnings emitted by ConnectOMP.
+type ConnectOMPResult struct {
+	InstalledPaths []string `json:"installed_paths"`
+	ConfigPath     string   `json:"config_path"`
+	Warnings       []string `json:"warnings"`
+}
+
+// buildMergedOMPConfig merges servers/transport/api_token/timeout_ms into an existing
+// omp-extension.json map while strictly preserving any unknown/custom keys (e.g. node_api_keys).
+func buildMergedOMPConfig(extCfgPath string, servers []string, transport, token string) (map[string]any, error) {
+	merged := make(map[string]any)
+	raw, err := os.ReadFile(extCfgPath)
+	if err == nil {
+		if jErr := json.Unmarshal(raw, &merged); jErr != nil || merged == nil {
+			merged = make(map[string]any)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("read existing %s: %w", extCfgPath, err)
+	}
+	merged["servers"] = servers
+	merged["transport"] = transport
+	merged["api_token"] = token
+	if _, hasTimeout := merged["timeout_ms"]; !hasTimeout {
+		merged["timeout_ms"] = 1200
+	}
+	return merged, nil
+}
+
+// ConnectOMP writes the embedded OMP extension and atomically merges <config-dir>/omp-extension.json (0600)
+// without stripping custom fields such as node_api_keys.
+func ConnectOMP(opts ConnectOptions) (ConnectOMPResult, error) {
+	var res ConnectOMPResult
+	configDir, err := resolveAbsConfigDir(opts.ConfigDir)
+	if err != nil {
+		return res, err
+	}
+	servers, token, _, err := resolveClientServersAndToken(opts.Server, opts.Token, configDir)
+	if err != nil {
+		return res, err
+	}
+	if len(servers) == 0 {
+		servers = []string{"http://127.0.0.1:8480"}
+	}
+	transport := strings.ToLower(strings.TrimSpace(opts.Transport))
+	if transport == "" {
+		transport = "auto"
+	}
+	switch transport {
+	case "auto", "lan", "tailscale":
+	default:
+		return res, fmt.Errorf("invalid --transport %q (must be auto, lan, or tailscale)", opts.Transport)
+	}
+
+	dirs := resolveAgentDirs(opts.OMPDir)
+	if len(dirs) == 0 {
+		return res, errors.New("could not determine OMP agent directory; pass --omp-dir <path>")
+	}
+	extCfgPath := OMPExtensionConfigPath(configDir)
+	res.ConfigPath = extCfgPath
+	res.Warnings = []string{}
+
+	merged, err := buildMergedOMPConfig(extCfgPath, servers, transport, token)
+	if err != nil {
+		return res, err
+	}
+
+	for _, dir := range dirs {
+		if conflicts := DetectStaticModelsYMLProviders(dir); len(conflicts) > 0 {
+			res.Warnings = append(res.Warnings, fmt.Sprintf(
+				"%s contains static provider(s) [%s]; remove duplicates to avoid runtime collisions",
+				filepath.Join(dir, "models.yml"), strings.Join(conflicts, ", "),
+			))
+		}
+		extPath := filepath.Join(dir, "extensions", "llmmesh", "index.ts")
+		if !opts.DryRun {
+			if err := exporter.AtomicWriteFile(extPath, ompextension.IndexTS, 0o644); err != nil {
+				return res, fmt.Errorf("write OMP extension %s: %w", extPath, err)
+			}
+		}
+		res.InstalledPaths = append(res.InstalledPaths, extPath)
+	}
+
+	if !opts.DryRun {
+		raw, err := json.MarshalIndent(merged, "", "  ")
+		if err != nil {
+			return res, err
+		}
+		raw = append(raw, '\n')
+		if err := exporter.AtomicWriteFile(extCfgPath, raw, 0o600); err != nil {
+			return res, fmt.Errorf("write OMP extension config %s: %w", extCfgPath, err)
+		}
+	}
+	return res, nil
+}
+
 // RunConnect implements `llmmesh connect <target>`.
 func RunConnect(opts ConnectOptions, stdout, stderr io.Writer) error {
 	target := strings.ToLower(strings.TrimSpace(opts.Target))
@@ -845,54 +939,38 @@ func RunConnect(opts ConnectOptions, stdout, stderr io.Writer) error {
 
 	switch target {
 	case "omp":
-		dirs := resolveAgentDirs(opts.OMPDir)
-		if len(dirs) == 0 {
-			return errors.New("could not determine OMP agent directory; pass --omp-dir <path>")
-		}
-		extCfgPath := OMPExtensionConfigPath(configDir)
-		cfg := ompExtensionConfigFile{
-			Servers:   servers,
-			Transport: transport,
-			APIToken:  token,
-			TimeoutMs: 1200,
-		}
-
-		for _, dir := range dirs {
-			if conflicts := DetectStaticModelsYMLProviders(dir); len(conflicts) > 0 {
-				fmt.Fprintf(stderr, "warning: %s contains static provider(s) [%s]; remove duplicates to avoid runtime collisions\n",
-					filepath.Join(dir, "models.yml"), strings.Join(conflicts, ", "))
-			}
-		}
-
 		if opts.DryRun {
-			maskedCfg := cfg
-			maskedCfg.APIToken = MaskToken(cfg.APIToken)
-			raw, _ := json.MarshalIndent(maskedCfg, "", "  ")
-			fmt.Fprintln(stdout, "[dry-run] would write OMP extension files:")
-			for _, dir := range dirs {
-				fmt.Fprintf(stdout, "  - %s (%d bytes)\n", filepath.Join(dir, "extensions", "llmmesh", "index.ts"), len(ompextension.IndexTS))
+			res, err := ConnectOMP(opts)
+			if err != nil {
+				return err
 			}
-			fmt.Fprintf(stdout, "  - %s (0600):\n%s\n", extCfgPath, string(raw))
+			for _, w := range res.Warnings {
+				fmt.Fprintf(stderr, "warning: %s\n", w)
+			}
+			merged, err := buildMergedOMPConfig(res.ConfigPath, servers, transport, MaskToken(token))
+			if err != nil {
+				return err
+			}
+			raw, _ := json.MarshalIndent(merged, "", "  ")
+			fmt.Fprintln(stdout, "[dry-run] would write OMP extension files:")
+			for _, p := range res.InstalledPaths {
+				fmt.Fprintf(stdout, "  - %s (%d bytes)\n", p, len(ompextension.IndexTS))
+			}
+			fmt.Fprintf(stdout, "  - %s (0600):\n%s\n", res.ConfigPath, string(raw))
 			return nil
 		}
 
-		for _, dir := range dirs {
-			extPath := filepath.Join(dir, "extensions", "llmmesh", "index.ts")
-			if err := exporter.AtomicWriteFile(extPath, ompextension.IndexTS, 0o644); err != nil {
-				return fmt.Errorf("write OMP extension %s: %w", extPath, err)
-			}
-			fmt.Fprintf(stdout, "wrote OMP extension -> %s\n", extPath)
-		}
-
-		raw, err := json.MarshalIndent(cfg, "", "  ")
+		res, err := ConnectOMP(opts)
 		if err != nil {
 			return err
 		}
-		raw = append(raw, '\n')
-		if err := exporter.AtomicWriteFile(extCfgPath, raw, 0o600); err != nil {
-			return fmt.Errorf("write OMP extension config %s: %w", extCfgPath, err)
+		for _, w := range res.Warnings {
+			fmt.Fprintf(stderr, "warning: %s\n", w)
 		}
-		fmt.Fprintf(stdout, "wrote OMP config -> %s (0600)\n", extCfgPath)
+		for _, p := range res.InstalledPaths {
+			fmt.Fprintf(stdout, "wrote OMP extension -> %s\n", p)
+		}
+		fmt.Fprintf(stdout, "wrote OMP config -> %s (0600)\n", res.ConfigPath)
 		return nil
 
 	case "env":
@@ -972,23 +1050,39 @@ const (
 	docFail doctorLevel = "FAIL"
 )
 
-// RunDoctor implements `llmmesh doctor`.
-// It returns an error (causing non-zero exit) iff any check reports FAIL.
-func RunDoctor(ctx context.Context, opts DoctorOptions, stdout io.Writer) error {
+// DoctorCheck is a single structured diagnostic result.
+type DoctorCheck struct {
+	Name   string `json:"name"`
+	Status string `json:"status"` // PASS | WARN | FAIL
+	Detail string `json:"detail"`
+}
+
+// DoctorReport aggregates structured diagnostic checks.
+type DoctorReport struct {
+	Checks    []DoctorCheck `json:"checks"`
+	FailCount int           `json:"fail_count"`
+	WarnCount int           `json:"warn_count"`
+}
+
+// RunDoctorReport executes all diagnostic checks and returns structured results.
+func RunDoctorReport(ctx context.Context, opts DoctorOptions) (DoctorReport, error) {
+	report := DoctorReport{Checks: []DoctorCheck{}}
 	configDir, err := resolveAbsConfigDir(opts.ConfigDir)
 	if err != nil {
-		return err
+		return report, err
 	}
 
-	failCount := 0
-	warnCount := 0
 	record := func(level doctorLevel, label, detail string) {
-		fmt.Fprintf(stdout, "[%s] %s: %s\n", level, label, detail)
+		report.Checks = append(report.Checks, DoctorCheck{
+			Name:   label,
+			Status: string(level),
+			Detail: detail,
+		})
 		switch level {
 		case docFail:
-			failCount++
+			report.FailCount++
 		case docWarn:
-			warnCount++
+			report.WarnCount++
 		}
 	}
 
@@ -1133,9 +1227,22 @@ func RunDoctor(ctx context.Context, opts DoctorOptions, stdout io.Writer) error 
 		record(docWarn, "omp-extension.json", fmt.Sprintf("missing %s (run: llmmesh connect omp)", extCfgPath))
 	}
 
-	fmt.Fprintf(stdout, "\nsummary: %d fail, %d warn\n", failCount, warnCount)
-	if failCount > 0 {
-		return fmt.Errorf("doctor reported %d failure(s)", failCount)
+	return report, nil
+}
+
+// RunDoctor implements `llmmesh doctor`.
+// It returns an error (causing non-zero exit) iff any check reports FAIL.
+func RunDoctor(ctx context.Context, opts DoctorOptions, stdout io.Writer) error {
+	report, err := RunDoctorReport(ctx, opts)
+	if err != nil {
+		return err
+	}
+	for _, chk := range report.Checks {
+		fmt.Fprintf(stdout, "[%s] %s: %s\n", chk.Status, chk.Name, chk.Detail)
+	}
+	fmt.Fprintf(stdout, "\nsummary: %d fail, %d warn\n", report.FailCount, report.WarnCount)
+	if report.FailCount > 0 {
+		return fmt.Errorf("doctor reported %d failure(s)", report.FailCount)
 	}
 	return nil
 }

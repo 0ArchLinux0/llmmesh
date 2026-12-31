@@ -3,6 +3,9 @@ package setup
 import (
 	"context"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,11 +24,41 @@ const ScanTimeout = 700 * time.Millisecond
 
 // DiscoveredWorker holds a locally discovered LLM server and its inferred node config.
 type DiscoveredWorker struct {
+	Host              string
 	Port              int
+	AuthRequired      bool
 	Node              model.Node
 	Snapshot          model.ProbeSnapshot
 	LoopbackReachable bool
 	RemoteReachable   bool
+}
+
+func isAuthStatusError(errMsg string) bool {
+	return strings.HasPrefix(errMsg, "HTTP 401 ") || strings.HasPrefix(errMsg, "HTTP 403 ")
+}
+
+func checkAuthRequiredHTTP(ctx context.Context, ip string, port int, timeout time.Duration) bool {
+	if timeout <= 0 {
+		timeout = ScanTimeout
+	}
+	client := &http.Client{Timeout: timeout}
+	hp := net.JoinHostPort(ip, strconv.Itoa(port))
+	for _, path := range []string{"/v1/models", "/props"} {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+hp+path, nil)
+		if err != nil {
+			continue
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			continue
+		}
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		_ = resp.Body.Close()
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			return true
+		}
+	}
+	return false
 }
 
 // ParseExtraPorts parses a comma-separated list of TCP ports (1..65535).
@@ -148,52 +181,88 @@ func ScanLocalPorts(ctx context.Context, ports []int, netInfo DetectedNetwork, h
 			}
 
 			var loSnap, tsSnap, lanSnap model.ProbeSnapshot
+			var loAuth, tsAuth, lanAuth bool
 			var inner sync.WaitGroup
+
+			probeWithAuth := func(ip string) (model.ProbeSnapshot, bool) {
+				snap := probeIP(ip, p)
+				if snap.Online {
+					return snap, false
+				}
+				if isAuthStatusError(snap.Error) {
+					return snap, true
+				}
+				if CheckTCPReachable(ip, p, 300*time.Millisecond) && checkAuthRequiredHTTP(ctx, ip, p, timeout) {
+					return snap, true
+				}
+				return snap, false
+			}
 
 			inner.Add(1)
 			go func() {
 				defer inner.Done()
-				loSnap = probeIP("127.0.0.1", p)
+				loSnap, loAuth = probeWithAuth("127.0.0.1")
 			}()
 			if tsIP != "" {
 				inner.Add(1)
 				go func() {
 					defer inner.Done()
-					tsSnap = probeIP(tsIP, p)
+					tsSnap, tsAuth = probeWithAuth(tsIP)
 				}()
 			}
 			if lanIP != "" {
 				inner.Add(1)
 				go func() {
 					defer inner.Done()
-					lanSnap = probeIP(lanIP, p)
+					lanSnap, lanAuth = probeWithAuth(lanIP)
 				}()
 			}
 			inner.Wait()
 
-			if !loSnap.Online && !tsSnap.Online && !lanSnap.Online {
+			loOK := loSnap.Online || loAuth
+			tsOK := tsSnap.Online || tsAuth
+			lanOK := lanSnap.Online || lanAuth
+			if !loOK && !tsOK && !lanOK {
 				return
 			}
 
-			remoteOK := tsSnap.Online || lanSnap.Online
-			disableLoopback := !loSnap.Online && remoteOK
+			authRequired := !loSnap.Online && !tsSnap.Online && !lanSnap.Online && (loAuth || tsAuth || lanAuth)
+			remoteOK := tsOK || lanOK
+			// Keep loopback reachability strictly TCP-based so HTTP 401 never triggers disable_loopback=true.
+			loTCP := loOK || CheckTCPReachable("127.0.0.1", p, 300*time.Millisecond)
+			disableLoopback := !loTCP && remoteOK
 
-			// Pick the richest online snapshot.
+			// Pick the richest online snapshot (or first auth-gated snapshot).
 			chosen := loSnap
-			if !chosen.Online && tsSnap.Online {
-				chosen = tsSnap
-			} else if !chosen.Online && lanSnap.Online {
-				chosen = lanSnap
+			chosenHost := "127.0.0.1"
+			if !chosen.Online {
+				switch {
+				case tsSnap.Online:
+					chosen = tsSnap
+					chosenHost = tsIP
+				case lanSnap.Online:
+					chosen = lanSnap
+					chosenHost = lanIP
+				case tsAuth:
+					chosen = tsSnap
+					chosenHost = tsIP
+				case lanAuth:
+					chosen = lanSnap
+					chosenHost = lanIP
+				default:
+					chosen = loSnap
+					chosenHost = "127.0.0.1"
+				}
 			}
 
 			var addr, tsAddr string
 			switch {
-			case lanSnap.Online:
+			case lanOK:
 				addr = lanIP
-				if tsSnap.Online {
+				if tsOK {
 					tsAddr = tsIP
 				}
-			case tsSnap.Online:
+			case tsOK:
 				addr = tsIP
 				tsAddr = tsIP
 			default:
@@ -204,6 +273,14 @@ func ScanLocalPorts(ctx context.Context, ports []int, netInfo DetectedNetwork, h
 			backend := chosen.DetectedBackend
 			if backend == "" || backend == model.BackendUnknown {
 				backend = model.BackendAuto
+			}
+			authMode := "none"
+			if authRequired {
+				authMode = "bearer"
+				chosen.Status = "auth_required"
+				if chosen.Error == "" {
+					chosen.Error = "HTTP 401/403 (Bearer API key required)"
+				}
 			}
 			node := model.Node{
 				ID:               nodeID,
@@ -216,7 +293,7 @@ func ScanLocalPorts(ctx context.Context, ports []int, netInfo DetectedNetwork, h
 				APIPath:          "/v1",
 				DisableLoopback:  disableLoopback,
 				Backend:          backend,
-				AuthMode:         "none",
+				AuthMode:         authMode,
 				Capabilities: model.ModelCapabilities{
 					ContextWindow: chosen.DetectedCtx,
 				},
@@ -226,10 +303,12 @@ func ScanLocalPorts(ctx context.Context, ports []int, netInfo DetectedNetwork, h
 
 			mu.Lock()
 			found = append(found, DiscoveredWorker{
+				Host:              chosenHost,
 				Port:              p,
+				AuthRequired:      authRequired,
 				Node:              node,
 				Snapshot:          chosen,
-				LoopbackReachable: loSnap.Online,
+				LoopbackReachable: loTCP,
 				RemoteReachable:   remoteOK,
 			})
 			mu.Unlock()

@@ -110,6 +110,41 @@ func DetectLocalNetwork() DetectedNetwork {
 	return out
 }
 
+// BindCandidate represents a selectable local IPv4 bind address.
+type BindCandidate struct {
+	IP   string `json:"ip"`
+	Kind string `json:"kind"` // tailscale | lan | loopback
+}
+
+// ListBindCandidates returns detected bind candidates ordered Tailscale -> LAN -> loopback.
+func ListBindCandidates(netInfo DetectedNetwork) []BindCandidate {
+	var out []BindCandidate
+	seen := make(map[string]struct{})
+	add := func(ip, kind string) {
+		ip = strings.TrimSpace(ip)
+		if ip == "" {
+			return
+		}
+		if _, dup := seen[ip]; dup {
+			return
+		}
+		seen[ip] = struct{}{}
+		out = append(out, BindCandidate{IP: ip, Kind: kind})
+	}
+	for _, ip := range netInfo.TailscaleIPs {
+		add(ip, "tailscale")
+	}
+	for _, ip := range netInfo.LANIPs {
+		add(ip, "lan")
+	}
+	lo := netInfo.LoopbackIP
+	if lo == "" {
+		lo = "127.0.0.1"
+	}
+	add(lo, "loopback")
+	return out
+}
+
 func bestDetectedIP(netInfo DetectedNetwork) string {
 	if len(netInfo.TailscaleIPs) > 0 {
 		return netInfo.TailscaleIPs[0]

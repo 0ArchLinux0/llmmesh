@@ -62,6 +62,17 @@ llmmesh doctor
 
 > Preview service files without writing to disk or calling `systemctl`/`launchctl` by adding `--dry-run`.
 
+### Desktop Tray App (`llmmesh-desktop`, v0.3.0 preview)
+
+An optional native Menu Bar (macOS) / System Tray (Linux, pure-Go D-Bus StatusNotifierItem) app lives in the separate [`desktop/`](desktop/) module so the root CLI module keeps strictly one dependency (`gopkg.in/yaml.v3`). It runs the control plane in-process with loopback-only setup APIs, single-use `#bootstrap=<nonce>` auto-auth, a First-Run Onboarding Wizard (Primary Hub or Worker/Follower Join, including inline API key prompts for HTTP 401 local LLMs), one-click OMP connection, Doctor diagnostics, and Launch-at-Login toggling.
+
+```bash
+make build-desktop
+./dist/llmmesh-desktop-linux-amd64
+```
+
+Packaging scripts are available at `desktop/packaging/build-macos-app.sh` and `desktop/packaging/build-linux-bundle.sh`.
+
 ---
 
 ## Manual Build & Setup

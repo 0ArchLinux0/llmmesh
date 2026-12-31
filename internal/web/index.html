@@ -225,6 +225,22 @@
     display: flex; justify-content: flex-end; gap: 8px;
   }
 
+  /* Wizard & Setup Apps */
+  .wiz-tabs { display: flex; gap: 6px; margin-bottom: 12px; }
+  .wiz-tab { flex: 1; text-align: center; font-weight: 600; background: var(--bg-input); border: 1px solid var(--border); }
+  .wiz-tab.active { background: rgba(56,189,248,.14); border-color: var(--sky); color: var(--sky); }
+  .scan-row {
+    background: var(--bg-input); border: 1px solid var(--border); border-radius: 6px;
+    padding: 8px 10px; display: grid; gap: 6px;
+  }
+  .scan-row-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .setup-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .doc-row {
+    display: flex; align-items: center; gap: 8px; font-family: var(--mono); font-size: 12px;
+    padding: 5px 8px; border-radius: 5px; background: var(--bg-input); border: 1px solid var(--border);
+  }
+  dialog.wide { width: min(680px, 95vw); }
+
   /* Toast */
   #toast {
     position: fixed; right: 18px; bottom: 18px; z-index: 99;
@@ -263,6 +279,7 @@
         <option value="tailscale">tailscale</option>
       </select>
     </label>
+    <button id="btn-setup-wizard" style="display:none;" title="Open First-Run Setup Wizard">Setup Wizard</button>
     <button id="btn-token" title="Configure Bearer API token for write operations">Auth Token</button>
     <button id="btn-probe" class="primary">Probe Cluster</button>
     <label class="field-inline" style="cursor:pointer;">
@@ -279,6 +296,14 @@
       <span id="follower-banner-detail" class="mono" style="margin-left:8px;"></span>
     </div>
     <span class="badge b-degraded">State mutations disabled</span>
+  </section>
+
+  <section id="local-auth-banner" class="follower-banner" style="display:none;" role="alert">
+    <div>
+      <strong>[LOCAL SESSION NOT AUTHENTICATED]</strong>
+      <span id="local-auth-banner-detail" style="margin-left:8px;"></span>
+    </div>
+    <button type="button" class="sm" id="btn-banner-token">Enter Token Manually</button>
   </section>
 
   <section class="kpi-grid">
@@ -384,6 +409,25 @@
         <div class="endpoint-box" id="cmd-sync-json"></div>
         <pre class="code" id="preview-json">Loading...</pre>
       </div>
+    </div>
+    <div class="card" style="margin-top:16px;display:none;" id="setup-apps-panel">
+      <div class="card-top">
+        <div>
+          <div class="card-title">Setup &amp; Apps</div>
+          <div class="card-sub">One-click local desktop actions — zero terminal commands required</div>
+        </div>
+        <label class="field-inline" style="cursor:pointer;">
+          <input id="chk-autostart" type="checkbox" style="width:auto;">
+          Launch at Login
+        </label>
+      </div>
+      <div class="setup-actions">
+        <button id="btn-setup-invite" class="primary">Copy Invite Code</button>
+        <button id="btn-setup-scan">Scan Local Models</button>
+        <button id="btn-setup-omp">Connect OMP Automatically</button>
+        <button id="btn-setup-doctor">Run Doctor</button>
+      </div>
+      <div id="setup-apps-output" style="display:grid;gap:6px;"></div>
     </div>
     <div class="card" style="margin-top:16px;" id="connect-join-panel">
       <div class="card-top">
@@ -581,17 +625,133 @@
   </form>
 </dialog>
 
+<!-- FIRST-RUN ONBOARDING WIZARD -->
+<dialog id="dlg-wizard" class="wide">
+  <div class="dlg-head">
+    <h3>llmmesh Setup Wizard</h3>
+    <button type="button" class="sm" id="btn-wizard-close">Close</button>
+  </div>
+  <div class="dlg-body">
+    <div id="wiz-auth-banner" style="display:none;padding:10px 12px;border-radius:8px;border:1px solid rgba(245,158,11,0.45);background:rgba(245,158,11,0.12);color:#fde68a;font-size:12.5px;justify-content:space-between;align-items:center;gap:10px;">
+      <span id="wiz-auth-banner-msg"></span>
+      <button type="button" class="sm" id="btn-wiz-manual-token">Enter Token</button>
+    </div>
+    <div class="wiz-tabs">
+      <button type="button" class="wiz-tab active" data-wiz-mode="primary">Start as Primary Hub</button>
+      <button type="button" class="wiz-tab" data-wiz-mode="join">Join Existing Cluster</button>
+    </div>
+
+    <div id="wiz-primary">
+      <div class="dlg-grid2">
+        <div class="form-row">
+          <label>Bind Address</label>
+          <select id="wiz-bind-ip"></select>
+        </div>
+        <div class="form-row">
+          <label>Cluster Port</label>
+          <input id="wiz-port" type="number" min="1" max="65535" value="8480">
+        </div>
+      </div>
+      <div id="wiz-port-warn" style="display:none;font-size:12px;padding:6px 10px;border-radius:6px;border:1px solid rgba(245,158,11,0.45);background:rgba(245,158,11,0.1);color:#fde68a;"></div>
+      <div class="sec-head" style="margin-top:8px;margin-bottom:4px;">
+        <span style="font-size:12px;color:var(--text-muted);font-weight:600;">Local LLM Servers</span>
+        <button type="button" class="sm" id="btn-wiz-rescan">Scan Again</button>
+      </div>
+      <div id="wiz-scan-list" style="display:grid;gap:6px;max-height:240px;overflow:auto;"></div>
+      <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin-top:6px;">
+        <input id="wiz-autostart-primary" type="checkbox" style="width:auto;"> Launch at Login
+      </label>
+      <div class="dlg-foot" style="padding:10px 0 0;border-top:1px solid var(--border);margin-top:10px;">
+        <button type="button" class="primary" id="btn-wiz-init">Initialize Hub</button>
+      </div>
+    </div>
+
+    <div id="wiz-join" style="display:none;">
+      <div class="form-row">
+        <label>Invite Code (<code>llmmesh_inv1_...</code>)</label>
+        <input id="wiz-invite" type="text" autocomplete="off" placeholder="Paste invite code from Primary Hub">
+      </div>
+      <div class="dlg-grid2">
+        <div class="form-row">
+          <label>Join Mode</label>
+          <select id="wiz-join-mode">
+            <option value="worker">Register Local Model (Worker)</option>
+            <option value="follower">Backup Mirror (Follower)</option>
+          </select>
+        </div>
+        <div class="form-row" id="wiz-join-port-wrap">
+          <label>Follower Port</label>
+          <input id="wiz-join-port" type="number" min="1" max="65535" value="8480">
+        </div>
+      </div>
+      <div id="wiz-join-port-warn" style="display:none;font-size:12px;padding:6px 10px;border-radius:6px;border:1px solid rgba(245,158,11,0.45);background:rgba(245,158,11,0.1);color:#fde68a;"></div>
+      <div id="wiz-worker-fields" style="display:grid;gap:8px;">
+        <div class="sec-head" style="margin-bottom:0;">
+          <span style="font-size:12px;color:var(--text-muted);font-weight:600;">Pick Local Model to Register</span>
+          <button type="button" class="sm" id="btn-wiz-worker-scan">Scan Local Ports</button>
+        </div>
+        <div id="wiz-worker-scan-list" style="display:grid;gap:6px;max-height:170px;overflow:auto;"></div>
+        <div class="dlg-grid2">
+          <div class="form-row">
+            <label>Node ID (optional)</label>
+            <input id="wiz-worker-node-id" placeholder="auto-generated">
+          </div>
+          <div class="form-row">
+            <label>Role Alias (optional)</label>
+            <input id="wiz-worker-role" placeholder="e.g. role-vision">
+          </div>
+        </div>
+        <div class="form-row">
+          <label>Worker Bearer API Key (if HTTP 401)</label>
+          <input id="wiz-worker-api-key" type="password" autocomplete="off" placeholder="Optional — stored securely in Primary 0600 state.json">
+        </div>
+      </div>
+      <label style="display:flex;align-items:center;gap:8px;font-size:13px;margin-top:6px;">
+        <input id="wiz-autostart-join" type="checkbox" style="width:auto;"> Launch at Login
+      </label>
+      <div class="dlg-foot" style="padding:10px 0 0;border-top:1px solid var(--border);margin-top:10px;">
+        <button type="button" class="primary" id="btn-wiz-join">Join Cluster</button>
+      </div>
+    </div>
+  </div>
+</dialog>
+
+<!-- QUICK SCAN LOCAL MODELS MODAL -->
+<dialog id="dlg-scan" class="wide">
+  <div class="dlg-head">
+    <h3>Scan Local LLM Servers</h3>
+    <button type="button" class="sm" onclick="document.getElementById('dlg-scan').close()">Close</button>
+  </div>
+  <div class="dlg-body">
+    <div style="display:flex;gap:8px;align-items:center;">
+      <input id="scan-extra-ports" type="text" placeholder="Extra ports (comma-separated, e.g. 9000,18090)" style="flex:1;">
+      <button type="button" class="primary" id="btn-quick-rescan">Scan</button>
+    </div>
+    <div id="quick-scan-list" style="display:grid;gap:6px;max-height:280px;overflow:auto;"></div>
+  </div>
+  <div class="dlg-foot">
+    <button type="button" onclick="document.getElementById('dlg-scan').close()">Cancel</button>
+    <button type="button" class="primary" id="btn-quick-add">Add Selected</button>
+  </div>
+</dialog>
+
 <div id="toast"></div>
 
 <script>
 (() => {
   const state = {
     status: null,
+    setup: null,
     nodes: [],
     roles: [],
+    scanned: [],
+    quickScanned: [],
     editingNodeId: null,
     editingRoleId: null,
     timer: null,
+    wizardAutoOpened: false,
+    bootstrapStatus: 'none',
+    bootstrapError: '',
   };
 
   const $ = (id) => document.getElementById(id);
@@ -638,8 +798,16 @@
     if (!resp.ok) {
       let msg = text || resp.statusText;
       try { const j = JSON.parse(text); if (j.error) msg = j.error; } catch (_) {}
-      if (resp.status === 401) {
-        $('dlg-token').showModal();
+      if (resp.status === 401 && !(opts.noAuthModal)) {
+        const inLocalSetup = !!(state.setup && state.setup.setup_api_enabled);
+        const suppressModal = inLocalSetup && (!state.setup.initialized || $('dlg-wizard').open || path.startsWith('/api/v1/setup/'));
+        if (suppressModal) {
+          state.setup.authenticated = false;
+          setToken('');
+          updateSetupUI();
+        } else if (!$('dlg-token').open) {
+          $('dlg-token').showModal();
+        }
       }
       throw new Error(msg);
     }
@@ -1155,12 +1323,22 @@
     $('token-input').value = getToken();
     $('dlg-token').showModal();
   });
-  $('form-token').addEventListener('submit', (ev) => {
+  $('form-token').addEventListener('submit', async (ev) => {
     ev.preventDefault();
     setToken($('token-input').value.trim());
     $('dlg-token').close();
     toast('API token saved to sessionStorage');
-    refreshAll();
+    await loadSetupState();
+    await refreshAll();
+    if ($('dlg-wizard').open && state.setup && state.setup.authenticated && getToken()) {
+      await checkWizardPort($('wiz-primary').style.display !== 'none' ? 'primary' : 'join');
+      try {
+        state.scanned = await runSetupScan();
+        renderScanCandidates('wiz-scan-list', state.scanned, 'wiz');
+      } catch (e) {
+        $('wiz-scan-list').innerHTML = `<div style="color:var(--rose);font-size:12px;">Scan failed: ${esc(e.message)}</div>`;
+      }
+    }
   });
   $('btn-clear-token').addEventListener('click', () => {
     setToken('');
@@ -1188,9 +1366,499 @@
   }
   $('auto-refresh').addEventListener('change', resetTimer);
 
-  updateTokenBtn();
-  refreshAll();
-  resetTimer();
+  function localAuthMessage() {
+    if (state.bootstrapStatus === 'failed') {
+      return `Session bootstrap failed or expired (${state.bootstrapError}). Click "Open Dashboard" from the system tray or open a fresh #bootstrap=... URL.`;
+    }
+    return 'Session expired or opened without a bootstrap URL — click "Open Dashboard" from the system tray or open the #bootstrap=... URL printed by llmmesh-desktop.';
+  }
+
+  function updateSetupUI() {
+    const s = state.setup;
+    const enabled = !!(s && s.setup_api_enabled);
+    $('btn-setup-wizard').style.display = enabled ? '' : 'none';
+    $('setup-apps-panel').style.display = enabled ? '' : 'none';
+    $('connect-join-panel').style.display = enabled ? 'none' : '';
+    if (enabled) {
+      $('chk-autostart').checked = !!s.autostart_enabled;
+      const authed = !!(s.authenticated && getToken());
+      const msg = localAuthMessage();
+      $('local-auth-banner-detail').textContent = msg;
+      $('local-auth-banner').style.display = authed ? 'none' : 'flex';
+      $('wiz-auth-banner-msg').textContent = msg;
+      $('wiz-auth-banner').style.display = authed ? 'none' : 'flex';
+      $('btn-token').style.display = authed ? 'none' : '';
+      if (!s.initialized && !state.wizardAutoOpened) {
+        state.wizardAutoOpened = true;
+        openWizard();
+      }
+    } else {
+      $('local-auth-banner').style.display = 'none';
+      $('wiz-auth-banner').style.display = 'none';
+      $('btn-token').style.display = '';
+    }
+  }
+
+  function renderScanCandidates(containerId, list, prefix) {
+    const box = $(containerId);
+    if (!list || list.length === 0) {
+      box.innerHTML = `<div style="color:var(--text-muted);font-size:12.5px;padding:10px;border:1px dashed var(--border);border-radius:6px;">No local LLM servers detected. You can still initialize and add nodes later.</div>`;
+      return;
+    }
+    box.innerHTML = list.map((c, idx) => {
+      const badge = c.auth_required
+        ? `<span class="badge b-degraded">HTTP 401 · KEY REQUIRED</span>`
+        : `<span class="badge b-online">ONLINE</span>`;
+      const loopBadge = c.disable_loopback
+        ? `<span class="badge b-hop1">disable_loopback</span>`
+        : `<span class="badge b-hop0">0-hop OK</span>`;
+      const meta = [c.backend || 'auto', c.model_id || '', c.detected_ctx ? `${Math.round(c.detected_ctx / 1024)}k ctx` : ''].filter(Boolean).join(' · ');
+      return `<div class="scan-row">
+        <div class="scan-row-head">
+          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-family:var(--mono);font-size:12px;">
+            <input type="checkbox" class="${prefix}-chk" data-idx="${idx}" checked style="width:auto;">
+            <strong>${esc(c.host || c.address)}:${esc(c.port)}</strong>
+            <span style="color:var(--text-muted);">${esc(meta)}</span>
+          </label>
+          <div style="display:flex;gap:6px;">${badge}${loopBadge}</div>
+        </div>
+        <div class="dlg-grid2">
+          <input type="text" class="${prefix}-node-id" data-idx="${idx}" value="${esc(c.suggested_node_id || '')}" placeholder="node-id">
+          <input type="text" class="${prefix}-role" data-idx="${idx}" value="${esc(c.suggested_role || '')}" placeholder="role alias (optional)">
+        </div>
+        ${c.auth_required ? `<input type="password" class="${prefix}-key" data-idx="${idx}" autocomplete="off" placeholder="Bearer API key required for HTTP 401 server">` : ''}
+      </div>`;
+    }).join('');
+  }
+
+  function collectSelectedNodes(list, prefix) {
+    const out = [];
+    document.querySelectorAll(`.${prefix}-chk`).forEach(chk => {
+      if (!chk.checked) return;
+      const idx = Number(chk.dataset.idx);
+      const c = list[idx];
+      if (!c) return;
+      const nodeIdEl = document.querySelector(`.${prefix}-node-id[data-idx="${idx}"]`);
+      const roleEl = document.querySelector(`.${prefix}-role[data-idx="${idx}"]`);
+      const keyEl = document.querySelector(`.${prefix}-key[data-idx="${idx}"]`);
+      const apiKey = keyEl ? keyEl.value.trim() : '';
+      out.push({
+        host: c.address || c.host,
+        tailscale_address: c.tailscale_address || '',
+        port: c.port,
+        backend: c.backend || 'auto',
+        disable_loopback: !!c.disable_loopback,
+        auth_mode: (c.auth_required || apiKey) ? 'bearer' : 'none',
+        api_key: apiKey,
+        node_id: nodeIdEl ? nodeIdEl.value.trim() : c.suggested_node_id,
+        role_alias: roleEl ? roleEl.value.trim() : c.suggested_role,
+        model_id: c.model_id || '',
+        detected_ctx: c.detected_ctx || 0,
+      });
+    });
+    return out;
+  }
+
+  async function runSetupScan(extraPorts = []) {
+    const res = await api('/api/v1/setup/scan', {
+      method: 'POST',
+      body: JSON.stringify({ extra_ports: extraPorts }),
+    });
+    return (res && res.candidates) ? res.candidates : [];
+  }
+
+  async function checkWizardPort(mode = 'primary') {
+    const isPrimary = mode === 'primary';
+    const warnEl = $(isPrimary ? 'wiz-port-warn' : 'wiz-join-port-warn');
+    const submitBtn = $(isPrimary ? 'btn-wiz-init' : 'btn-wiz-join');
+    if (!isPrimary && $('wiz-join-mode').value !== 'follower') {
+      warnEl.style.display = 'none';
+      submitBtn.disabled = false;
+      return;
+    }
+    const defaultPort = (state.setup && state.setup.default_port) || 8480;
+    const port = parseInt($(isPrimary ? 'wiz-port' : 'wiz-join-port').value, 10) || 0;
+    const bindIP = isPrimary ? $('wiz-bind-ip').value : 'auto';
+    const info8480 = (isPrimary && state.setup && state.setup.port_8480_in_use && defaultPort !== 8480)
+      ? `Port 8480 is already in use; defaulted to port ${defaultPort}.`
+      : '';
+    if (!(state.setup && state.setup.authenticated && getToken())) {
+      if (info8480) {
+        warnEl.textContent = info8480;
+        warnEl.style.display = 'block';
+      } else {
+        warnEl.style.display = 'none';
+      }
+      return;
+    }
+    if (port < 1 || port > 65535) {
+      warnEl.textContent = 'Enter a valid TCP port (1–65535).';
+      warnEl.style.display = 'block';
+      submitBtn.disabled = true;
+      return;
+    }
+    try {
+      const res = await api('/api/v1/setup/check-port', {
+        method: 'POST',
+        noAuthModal: true,
+        body: JSON.stringify({ bind_ip: bindIP, port }),
+      });
+      if (res && !res.available) {
+        warnEl.textContent = `Port ${port} on ${bindIP} is already in use — choose a different port.`;
+        warnEl.style.display = 'block';
+        submitBtn.disabled = true;
+      } else {
+        submitBtn.disabled = false;
+        if (info8480) {
+          warnEl.textContent = info8480;
+          warnEl.style.display = 'block';
+        } else {
+          warnEl.style.display = 'none';
+        }
+      }
+    } catch (_) {
+      submitBtn.disabled = false;
+    }
+  }
+
+  async function openWizard() {
+    if (!state.setup || !state.setup.setup_api_enabled) return;
+    const bindSel = $('wiz-bind-ip');
+    const cands = state.setup.bind_candidates || [{ ip: '127.0.0.1', kind: 'loopback' }];
+    bindSel.innerHTML = cands.map(c => `<option value="${esc(c.ip)}">${esc(c.ip)} (${esc(c.kind)})</option>`).join('');
+    const defPort = String(state.setup.default_port || 8480);
+    $('wiz-port').value = defPort;
+    $('wiz-join-port').value = defPort;
+    if (state.setup.port_8480_in_use && state.setup.default_port && state.setup.default_port !== 8480) {
+      $('wiz-port-warn').textContent = `Port 8480 is already in use; defaulted to port ${defPort}.`;
+      $('wiz-port-warn').style.display = 'block';
+    } else {
+      $('wiz-port-warn').style.display = 'none';
+    }
+    $('wiz-autostart-primary').checked = !!state.setup.autostart_enabled;
+    $('wiz-autostart-join').checked = !!state.setup.autostart_enabled;
+    if (!$('dlg-wizard').open) $('dlg-wizard').showModal();
+    if (!state.setup.authenticated || !getToken()) {
+      $('wiz-auth-banner-msg').textContent = localAuthMessage();
+      $('wiz-auth-banner').style.display = 'flex';
+      $('wiz-scan-list').innerHTML = `<div style="color:var(--text-muted);font-size:12.5px;padding:10px;border:1px dashed var(--border);border-radius:6px;">Authenticate via tray 'Open Dashboard' or a fresh #bootstrap=... URL to scan local LLM servers.</div>`;
+      return;
+    }
+    $('wiz-auth-banner').style.display = 'none';
+    await checkWizardPort('primary');
+    try {
+      state.scanned = await runSetupScan();
+      renderScanCandidates('wiz-scan-list', state.scanned, 'wiz');
+    } catch (e) {
+      $('wiz-scan-list').innerHTML = `<div style="color:var(--rose);font-size:12px;">Scan failed: ${esc(e.message)}</div>`;
+    }
+  }
+
+  async function exchangeBootstrapFragment() {
+    const h = location.hash || '';
+    const m = h.match(/bootstrap=([a-fA-F0-9]{16,128})/);
+    if (!m) return;
+    const nonce = m[1];
+    try {
+      const resp = await fetch('/api/v1/auth/bootstrap', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+        body: JSON.stringify({ nonce }),
+      });
+      const text = await resp.text();
+      if (resp.ok) {
+        const data = text ? JSON.parse(text) : null;
+        if (data && data.token) {
+          setToken(data.token);
+          state.bootstrapStatus = 'ok';
+          state.bootstrapError = '';
+        } else {
+          state.bootstrapStatus = 'failed';
+          state.bootstrapError = 'empty token returned';
+        }
+      } else {
+        let msg = text || resp.statusText;
+        try { const j = JSON.parse(text); if (j.error) msg = j.error; } catch (_) {}
+        state.bootstrapStatus = 'failed';
+        state.bootstrapError = msg;
+      }
+    } catch (err) {
+      state.bootstrapStatus = 'failed';
+      state.bootstrapError = (err && err.message) ? err.message : 'network error';
+    } finally {
+      history.replaceState(null, '', location.pathname + location.search);
+    }
+  }
+
+  async function loadSetupState() {
+    try {
+      const headers = { 'Accept': 'application/json' };
+      const tok = getToken();
+      if (tok) headers['Authorization'] = 'Bearer ' + tok;
+      const resp = await fetch('/api/v1/setup/state', { headers });
+      if (resp.ok) {
+        state.setup = await resp.json();
+        if (state.setup && state.setup.setup_api_enabled && state.setup.authenticated === false && getToken()) {
+          setToken('');
+        }
+      } else {
+        state.setup = { setup_api_enabled: false };
+      }
+    } catch (_) {
+      state.setup = { setup_api_enabled: false };
+    }
+    updateSetupUI();
+  }
+
+  // Wizard tab switching
+  document.querySelectorAll('.wiz-tab').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.wiz-tab').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      const isPrimary = btn.dataset.wizMode === 'primary';
+      $('wiz-primary').style.display = isPrimary ? '' : 'none';
+      $('wiz-join').style.display = isPrimary ? 'none' : '';
+    });
+  });
+  $('wiz-join-mode').addEventListener('change', () => {
+    const isWorker = $('wiz-join-mode').value === 'worker';
+    $('wiz-worker-fields').style.display = isWorker ? 'grid' : 'none';
+    $('wiz-join-port-wrap').style.visibility = isWorker ? 'hidden' : 'visible';
+    checkWizardPort('join');
+  });
+  $('wiz-join-port-wrap').style.visibility = 'hidden';
+  $('wiz-bind-ip').addEventListener('change', () => checkWizardPort('primary'));
+  $('wiz-port').addEventListener('input', () => checkWizardPort('primary'));
+  $('wiz-port').addEventListener('change', () => checkWizardPort('primary'));
+  $('wiz-join-port').addEventListener('input', () => checkWizardPort('join'));
+  $('wiz-join-port').addEventListener('change', () => checkWizardPort('join'));
+  $('btn-banner-token').addEventListener('click', () => {
+    $('token-input').value = getToken();
+    $('dlg-token').showModal();
+  });
+  $('btn-wiz-manual-token').addEventListener('click', () => {
+    $('token-input').value = getToken();
+    $('dlg-token').showModal();
+  });
+  $('btn-setup-wizard').addEventListener('click', openWizard);
+  $('btn-wizard-close').addEventListener('click', () => $('dlg-wizard').close());
+
+  $('btn-wiz-rescan').addEventListener('click', async () => {
+    if (!state.setup || !state.setup.authenticated || !getToken()) {
+      $('wiz-auth-banner-msg').textContent = localAuthMessage();
+      $('wiz-auth-banner').style.display = 'flex';
+      return;
+    }
+    $('btn-wiz-rescan').disabled = true;
+    try {
+      state.scanned = await runSetupScan();
+      renderScanCandidates('wiz-scan-list', state.scanned, 'wiz');
+    } catch (e) {
+      toast('Scan failed: ' + e.message, 'err');
+    } finally {
+      $('btn-wiz-rescan').disabled = false;
+    }
+  });
+
+  $('btn-wiz-worker-scan').addEventListener('click', async () => {
+    if (!state.setup || !state.setup.authenticated || !getToken()) {
+      $('wiz-auth-banner-msg').textContent = localAuthMessage();
+      $('wiz-auth-banner').style.display = 'flex';
+      return;
+    }
+    $('btn-wiz-worker-scan').disabled = true;
+    try {
+      const list = await runSetupScan();
+      const box = $('wiz-worker-scan-list');
+      if (list.length === 0) {
+        box.innerHTML = `<div style="color:var(--text-muted);font-size:12px;">No local model servers found.</div>`;
+        return;
+      }
+      box.innerHTML = list.map((c, idx) => `<div class="scan-row">
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-family:var(--mono);font-size:12px;">
+          <input type="radio" name="wiz-worker-pick" value="${esc(c.port)}" data-backend="${esc(c.backend || 'auto')}" data-node-id="${esc(c.suggested_node_id || '')}" ${idx === 0 ? 'checked' : ''} style="width:auto;">
+          <strong>:${esc(c.port)}</strong>
+          <span style="color:var(--text-muted);">${esc(c.backend || 'auto')} ${esc(c.model_id || '')}</span>
+          ${c.auth_required ? '<span class="badge b-degraded">HTTP 401</span>' : '<span class="badge b-online">ONLINE</span>'}
+        </label>
+      </div>`).join('');
+    } catch (e) {
+      toast('Scan failed: ' + e.message, 'err');
+    } finally {
+      $('btn-wiz-worker-scan').disabled = false;
+    }
+  });
+
+  $('btn-wiz-init').addEventListener('click', async () => {
+    const b = $('btn-wiz-init');
+    b.disabled = true;
+    try {
+      const payload = {
+        bind_ip: $('wiz-bind-ip').value,
+        port: parseInt($('wiz-port').value, 10) || 8480,
+        selected_nodes: collectSelectedNodes(state.scanned, 'wiz'),
+        install_autostart: $('wiz-autostart-primary').checked,
+      };
+      const res = await api('/api/v1/setup/init-primary', { method: 'POST', body: JSON.stringify(payload) });
+      toast(`Initialized Primary (${res.nodes_online}/${res.nodes_registered} online)`);
+      $('dlg-wizard').close();
+      await loadSetupState();
+      await refreshAll();
+    } catch (e) {
+      toast(e.message, 'err');
+    } finally {
+      b.disabled = false;
+    }
+  });
+
+  $('btn-wiz-join').addEventListener('click', async () => {
+    const b = $('btn-wiz-join');
+    b.disabled = true;
+    try {
+      const mode = $('wiz-join-mode').value;
+      const picked = document.querySelector('input[name="wiz-worker-pick"]:checked');
+      const payload = {
+        invite: $('wiz-invite').value.trim(),
+        mode,
+        port: parseInt($('wiz-join-port').value, 10) || 8480,
+        worker_port: picked ? parseInt(picked.value, 10) : 0,
+        node_id: $('wiz-worker-node-id').value.trim(),
+        role_alias: $('wiz-worker-role').value.trim(),
+        backend: picked ? (picked.dataset.backend || 'auto') : 'auto',
+        worker_api_key: $('wiz-worker-api-key').value.trim(),
+        install_autostart: $('wiz-autostart-join').checked,
+      };
+      const res = await api('/api/v1/setup/join', { method: 'POST', body: JSON.stringify(payload) });
+      if (res && res.session_token) {
+        setToken(res.session_token);
+      }
+      toast(`Joined cluster as ${res.mode}`);
+      $('dlg-wizard').close();
+      await loadSetupState();
+      await refreshAll();
+    } catch (e) {
+      toast(e.message, 'err');
+    } finally {
+      b.disabled = false;
+    }
+  });
+
+  // Setup & Apps interactive actions
+  $('btn-setup-invite').addEventListener('click', async () => {
+    try {
+      const res = await api('/api/v1/setup/invite');
+      await navigator.clipboard.writeText(res.invite || '');
+      $('setup-apps-output').innerHTML = `<div class="doc-row"><span class="badge b-online">OK</span><span>Copied invite code for ${esc(res.primary_url)}</span></div>`;
+      toast('Invite code copied to clipboard');
+    } catch (e) {
+      toast(e.message, 'err');
+    }
+  });
+
+  $('btn-setup-scan').addEventListener('click', async () => {
+    $('dlg-scan').showModal();
+    try {
+      state.quickScanned = await runSetupScan();
+      renderScanCandidates('quick-scan-list', state.quickScanned, 'qscan');
+    } catch (e) {
+      $('quick-scan-list').innerHTML = `<div style="color:var(--rose);font-size:12px;">${esc(e.message)}</div>`;
+    }
+  });
+
+  $('btn-quick-rescan').addEventListener('click', async () => {
+    const extra = $('scan-extra-ports').value.split(',').map(s => parseInt(s.trim(), 10)).filter(n => n > 0 && n <= 65535);
+    try {
+      state.quickScanned = await runSetupScan(extra);
+      renderScanCandidates('quick-scan-list', state.quickScanned, 'qscan');
+    } catch (e) {
+      toast(e.message, 'err');
+    }
+  });
+
+  $('btn-quick-add').addEventListener('click', async () => {
+    const selected = collectSelectedNodes(state.quickScanned, 'qscan');
+    if (selected.length === 0) { toast('Select at least one local server', 'err'); return; }
+    try {
+      for (const sn of selected) {
+        const nodePayload = {
+          id: sn.node_id,
+          name: sn.node_id,
+          hostname: (state.status && state.status.hostname) || 'localhost',
+          scheme: 'http',
+          address: sn.host,
+          tailscale_address: sn.tailscale_address || '',
+          port: sn.port,
+          api_path: '/v1',
+          disable_loopback: sn.disable_loopback,
+          backend: sn.backend,
+          auth_mode: sn.auth_mode,
+          api_key: sn.api_key || '',
+          capabilities: { context_window: sn.detected_ctx || 0 },
+          enabled: true,
+        };
+        await api('/api/v1/nodes', { method: 'POST', body: JSON.stringify(nodePayload) });
+      }
+      await api('/api/v1/probe', { method: 'POST' });
+      $('dlg-scan').close();
+      toast(`Added ${selected.length} local node(s)`);
+      await refreshAll();
+    } catch (e) {
+      toast(e.message, 'err');
+    }
+  });
+
+  $('btn-setup-omp').addEventListener('click', async () => {
+    try {
+      const res = await api('/api/v1/setup/connect/omp', {
+        method: 'POST',
+        body: JSON.stringify({ transport: $('transport-mode').value || 'tailscale' }),
+      });
+      const rows = [
+        `<div class="doc-row"><span class="badge b-online">OK</span><span>Config: ${esc(res.config_path)} (0600, custom keys preserved)</span></div>`,
+        ...(res.installed_paths || []).map(p => `<div class="doc-row"><span class="badge b-online">OK</span><span>Extension: ${esc(p)}</span></div>`),
+        ...(res.warnings || []).map(w => `<div class="doc-row"><span class="badge b-degraded">WARN</span><span>${esc(w)}</span></div>`),
+      ];
+      $('setup-apps-output').innerHTML = rows.join('');
+      toast('OMP extension connected');
+    } catch (e) {
+      toast(e.message, 'err');
+    }
+  });
+
+  $('btn-setup-doctor').addEventListener('click', async () => {
+    try {
+      const res = await api('/api/v1/setup/doctor');
+      const rows = (res.checks || []).map(c => {
+        const cls = c.status === 'PASS' ? 'b-online' : c.status === 'WARN' ? 'b-degraded' : 'b-offline';
+        return `<div class="doc-row"><span class="badge ${cls}">${esc(c.status)}</span><span><strong>${esc(c.name)}:</strong> ${esc(c.detail)}</span></div>`;
+      });
+      rows.push(`<div style="font-size:12px;color:var(--text-muted);font-family:var(--mono);margin-top:4px;">summary: ${esc(res.fail_count)} fail, ${esc(res.warn_count)} warn</div>`);
+      $('setup-apps-output').innerHTML = rows.join('');
+    } catch (e) {
+      toast(e.message, 'err');
+    }
+  });
+
+  $('chk-autostart').addEventListener('change', async () => {
+    try {
+      const res = await api('/api/v1/setup/autostart', {
+        method: 'POST',
+        body: JSON.stringify({ enabled: $('chk-autostart').checked }),
+      });
+      toast(res.enabled ? 'Launch at Login enabled' : 'Launch at Login disabled');
+    } catch (e) {
+      $('chk-autostart').checked = !$('chk-autostart').checked;
+      toast(e.message, 'err');
+    }
+  });
+
+  (async () => {
+    await exchangeBootstrapFragment();
+    updateTokenBtn();
+    await loadSetupState();
+    await refreshAll();
+    resetTimer();
+  })();
 })();
 </script>
 </body>
