@@ -479,6 +479,53 @@ func TestDesktopCredentialsEnvInheritance(t *testing.T) {
 	}
 }
 
+func TestDesktopAppTrustTailscaleUIFromCredentialsEnv(t *testing.T) {
+	tmp := t.TempDir()
+	cfgDir := filepath.Join(tmp, "cfg")
+	dataDir := filepath.Join(tmp, "data")
+	_ = os.MkdirAll(cfgDir, 0o700)
+	_ = os.MkdirAll(dataDir, 0o700)
+	credPath := setup.CredentialsPath(cfgDir)
+	if err := setup.WriteEnvFileAtomic(credPath, []string{"LLMMESH_API_TOKEN", "LLMMESH_TRUST_TAILSCALE_UI"}, map[string]string{
+		"LLMMESH_API_TOKEN":          "ts-env-tok-123",
+		"LLMMESH_TRUST_TAILSCALE_UI": "true",
+	}); err != nil {
+		t.Fatalf("WriteEnvFileAtomic: %v", err)
+	}
+	t.Setenv("LLMMESH_TRUST_TAILSCALE_UI", "")
+
+	app, err := NewDesktopApp(AppOptions{
+		Version:     "v0.6.1-test",
+		LocalListen: "127.0.0.1:0",
+		DataDir:     dataDir,
+		ConfigDir:   cfgDir,
+	})
+	if err != nil {
+		t.Fatalf("NewDesktopApp: %v", err)
+	}
+	if err := app.Start(); err != nil {
+		t.Fatalf("app.Start: %v", err)
+	}
+	defer app.Shutdown()
+
+	req := httptest.NewRequest(http.MethodPost, "http://100.64.0.10:8480/api/v1/auth/session", nil)
+	req.RemoteAddr = "100.64.0.42:50000"
+	req.Host = "100.64.0.10:8480"
+	req.Header.Set("Origin", "http://100.64.0.10:8480")
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	req.Header.Set("X-LLMMesh-UI", "1")
+	rec := httptest.NewRecorder()
+	app.srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for trusted tailscale auto-session, got %d: %s", rec.Code, rec.Body.String())
+	}
+	var out map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	if out["token"] != "ts-env-tok-123" || out["scope"] != "tailscale" {
+		t.Fatalf("unexpected auto-session payload: %+v", out)
+	}
+}
+
 func TestDesktopTwoInstancePairingAndOpenCode(t *testing.T) {
 	const workerKey = "sk-desktop-pair-worker"
 	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

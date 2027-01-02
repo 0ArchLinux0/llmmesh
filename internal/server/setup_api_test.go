@@ -509,3 +509,85 @@ func TestSetupCheckPortAndConflict(t *testing.T) {
 		t.Fatalf("expected released port available=true, got %d %+v", code, res)
 	}
 }
+
+func TestAuthSessionZeroManualTokenGuards(t *testing.T) {
+	srvLocal, _, _, _, _, _ := newTestSetupServer(t, true)
+	srvLocal.SetAPIToken("tok-session-test")
+
+	callSession := func(srv *Server, remoteAddr, host, origin, sfs, uiHdr string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "http://"+host+"/api/v1/auth/session", nil)
+		req.RemoteAddr = remoteAddr
+		req.Host = host
+		if origin != "" {
+			req.Header.Set("Origin", origin)
+		}
+		if sfs != "" {
+			req.Header.Set("Sec-Fetch-Site", sfs)
+		}
+		if uiHdr != "" {
+			req.Header.Set("X-LLMMesh-UI", uiHdr)
+		}
+		rec := httptest.NewRecorder()
+		srv.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. Missing X-LLMMesh-UI header -> 403
+	if rec := callSession(srvLocal, "127.0.0.1:40000", "127.0.0.1:8480", "http://127.0.0.1:8480", "same-origin", ""); rec.Code != http.StatusForbidden {
+		t.Fatalf("missing X-LLMMesh-UI expected 403, got %d", rec.Code)
+	}
+
+	// 2. Cross-site Sec-Fetch-Site -> 403
+	if rec := callSession(srvLocal, "127.0.0.1:40000", "127.0.0.1:8480", "http://127.0.0.1:8480", "cross-site", "1"); rec.Code != http.StatusForbidden {
+		t.Fatalf("cross-site expected 403, got %d", rec.Code)
+	}
+
+	// 3. Mismatched Origin -> 403
+	if rec := callSession(srvLocal, "127.0.0.1:40000", "127.0.0.1:8480", "https://evil.example", "same-origin", "1"); rec.Code != http.StatusForbidden {
+		t.Fatalf("origin mismatch expected 403, got %d", rec.Code)
+	}
+
+	// 4. Valid loopback -> 200 with Cache-Control: no-store and scope=local
+	rec := callSession(srvLocal, "127.0.0.1:40000", "127.0.0.1:8480", "http://127.0.0.1:8480", "same-origin", "1")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("valid loopback expected 200, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("expected Cache-Control: no-store, got %q", cc)
+	}
+	var out map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	if out["token"] != "tok-session-test" || out["scope"] != "local" {
+		t.Fatalf("unexpected loopback session payload: %+v", out)
+	}
+
+	// 5. Tailscale peer denied when TrustTailscaleUI == false
+	if rec := callSession(srvLocal, "100.64.0.42:50000", "100.64.0.10:8480", "http://100.64.0.10:8480", "same-origin", "1"); rec.Code != http.StatusForbidden {
+		t.Fatalf("tailscale peer without TrustTailscaleUI expected 403, got %d", rec.Code)
+	}
+
+	// 6. Tailscale peer allowed when TrustTailscaleUI == true
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvTS := New(st, nil, nil, Config{
+		Hostname:         "ts-host",
+		APIToken:         "tok-ts-test",
+		TrustTailscaleUI: true,
+	})
+	recTS := callSession(srvTS, "100.64.0.42:50000", "100.64.0.10:8480", "http://100.64.0.10:8480", "same-origin", "1")
+	if recTS.Code != http.StatusOK {
+		t.Fatalf("trusted tailscale peer expected 200, got %d: %s", recTS.Code, recTS.Body.String())
+	}
+	var outTS map[string]any
+	_ = json.Unmarshal(recTS.Body.Bytes(), &outTS)
+	if outTS["token"] != "tok-ts-test" || outTS["scope"] != "tailscale" {
+		t.Fatalf("unexpected tailscale session payload: %+v", outTS)
+	}
+
+	// 7. Public IP ALWAYS denied even when TrustTailscaleUI == true
+	if recPub := callSession(srvTS, "203.0.113.10:50000", "100.64.0.10:8480", "http://100.64.0.10:8480", "same-origin", "1"); recPub.Code != http.StatusForbidden {
+		t.Fatalf("public IP expected 403, got %d", recPub.Code)
+	}
+}
