@@ -29,8 +29,12 @@ type CommandRunner interface {
 
 type execCommandRunner struct{}
 
+func execCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
+	return exec.CommandContext(ctx, name, args...)
+}
+
 func (execCommandRunner) Run(ctx context.Context, name string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, name, args...)
+	cmd := execCommand(ctx, name, args...)
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = &out
@@ -56,6 +60,9 @@ type Controller struct {
 	globalEnabled bool
 	timeout       time.Duration
 	runner        CommandRunner
+	localGOOS     string
+	readFileFn    func(string) ([]byte, error)
+	getUIDFn      func() int
 
 	mu          sync.Mutex
 	nodeLocks   map[string]*sync.Mutex

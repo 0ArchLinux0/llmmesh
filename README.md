@@ -284,6 +284,9 @@ Instead of running a background sync daemon, install [`integrations/omp-extensio
 | `PUT /api/v1/nodes/{id}` | Update node | **Bearer Required** |
 | `DELETE /api/v1/nodes/{id}` | Delete node (`409 Conflict` if referenced by a role) | **Bearer Required** |
 | `POST /api/v1/nodes/{id}/probe` | Trigger immediate probe for one node | **Bearer Required** |
+| `POST /api/v1/nodes/{id}/resources` | On-demand read-only GPU VRAM, RAM, and Swap check (never polled) | **Bearer Required** |
+| `GET /api/v1/nodes/{id}/runtime` | Read runtime tuning status and live context/slot counts | Public (or Bearer) |
+| `POST /api/v1/nodes/{id}/runtime` | Opt-in allowlisted context/slot tuning + worker restart (supports `dry_run`) | **Bearer Required + Opt-In Locks** |
 | `POST /api/v1/nodes/{id}/mode` | Trigger opt-in allowlisted SSH `systemctl` mode switch | **Bearer Required + Opt-In Locks** |
 | `GET /api/v1/roles` | List roles with resolved direct endpoints & health | Public (or Bearer) |
 | `POST/PUT/DELETE /api/v1/roles[/{id}]` | Manage roles (enforces node referential integrity) | **Bearer Required** |
@@ -291,6 +294,24 @@ Instead of running a background sync daemon, install [`integrations/omp-extensio
 | `GET /api/v1/export/omp` | Host-aware Oh My Pi YAML preview | Public (or Bearer) |
 | `GET /api/v1/export/json` | Host-aware JSON SDK manifest | Public (or Bearer) |
 | `POST /api/v1/import-seed` | Bulk import YAML/JSON seed (`?replace=true\|false`) | **Bearer Required** |
+
+---
+
+### On-Demand GPU VRAM, RAM & Swap Telemetry (`v0.6.0`)
+
+Each node card includes a click-only **Memory** button backed by `POST /api/v1/nodes/{id}/resources`. It is **never** polled by the background prober and never written to `state.json`:
+
+- **Linux:** Queries `nvidia-smi` (single or multi-GPU VRAM used/free/total) and `/proc/meminfo` (RAM + Swap). If `nvidia-smi` reports an error (e.g., NVML driver/library mismatch), RAM and Swap are still returned along with GPU model names from `/proc/driver/nvidia/gpus/*/information` and a warning message.
+- **macOS (Apple Silicon):** Queries `sysctl hw.memsize`, `sysctl vm.swapusage`, and `vm_stat`, paired with the live oMLX unified memory pool snapshot when available.
+- **Remote nodes:** Executed over a fixed, zero-interpolation read-only POSIX SSH script when `resource_probe`, `runtime_control`, or `mode_control` SSH settings are configured; otherwise falls back to backend probe memory telemetry with an explanatory warning.
+
+### Opt-In Context & Slots Runtime Tuning (`v0.6.0`)
+
+Nodes with `runtime_control.enabled: true` expose a **Ctx / Slots** button in the Web UI (requires `LLMMESH_ENABLE_MODE_CONTROL=true` / `--enable-mode-control` on the server):
+
+- **`llamacpp_systemd`:** Writes validated integer values to `env_file` (default `LLAMA_CTX_SIZE` and `LLAMA_PARALLEL`), then runs allowlisted `systemctl restart -- <unit>`. The UI displays live `Total KV (-c) = per-slot × slots` calculations and quick presets.
+- **`omlx_launchd`:** Non-destructively updates `scheduler.max_concurrent_requests` in `settings.json` and `models[<key>].max_context_window` in `model_settings.json` (preserving permissions and creating a one-time `.bak.pre-llmmesh` backup), then runs `launchctl kickstart -k gui/<uid>/<unit>`.
+- Both drivers support `dry_run: true` to preview exact file updates and commands before restarting.
 
 ---
 
