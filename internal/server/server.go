@@ -634,6 +634,9 @@ func (s *Server) buildRouter() http.Handler {
 	mux.HandleFunc("PUT /api/v1/nodes/{id}", s.requireWritable(s.handleUpdateNode))
 	mux.HandleFunc("DELETE /api/v1/nodes/{id}", s.requireWritable(s.handleDeleteNode))
 	mux.HandleFunc("POST /api/v1/nodes/{id}/probe", s.handleProbeNode)
+	mux.HandleFunc("POST /api/v1/nodes/{id}/resources", s.handleNodeResources)
+	mux.HandleFunc("GET /api/v1/nodes/{id}/runtime", s.handleGetNodeRuntime)
+	mux.HandleFunc("POST /api/v1/nodes/{id}/runtime", s.requireWritable(s.handleApplyNodeRuntime))
 	mux.HandleFunc("POST /api/v1/nodes/{id}/mode", s.handleSwitchMode)
 
 	// Roles CRUD
@@ -940,6 +943,96 @@ func (s *Server) handleProbeNode(w http.ResponseWriter, r *http.Request) {
 	snap := s.prober.ProbeNode(r.Context(), node)
 	s.store.SetSnapshot(snap)
 	writeJSON(w, http.StatusOK, snap)
+}
+
+func (s *Server) handleNodeResources(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	id := r.PathValue("id")
+	node, err := s.store.GetNode(id)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	snap, hasSnap := s.store.GetSnapshot(node.ID)
+	// Refresh backend probe once on demand when no cached snapshot exists or SSH telemetry is absent.
+	needsProbe := !hasSnap || (!strings.EqualFold(node.Hostname, s.cfg.Hostname) && node.ResourceProbe == nil && node.RuntimeControl == nil && node.ModeControl == nil)
+	if needsProbe && s.prober != nil && node.Enabled {
+		fresh := s.prober.ProbeNode(r.Context(), node)
+		s.store.SetSnapshot(fresh)
+		snap = fresh
+		hasSnap = true
+	}
+	var snapPtr *model.ProbeSnapshot
+	if hasSnap {
+		snapCopy := snap
+		snapPtr = &snapCopy
+	}
+	res, err := s.modes.CollectNodeResources(r.Context(), node, s.cfg.Hostname, snapPtr)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleGetNodeRuntime(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	id := r.PathValue("id")
+	node, err := s.store.GetNode(id)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	var snapPtr *model.ProbeSnapshot
+	if snap, ok := s.store.GetSnapshot(node.ID); ok {
+		snapCopy := snap
+		snapPtr = &snapCopy
+	}
+	writeJSON(w, http.StatusOK, s.modes.GetRuntimeStatus(node, snapPtr))
+}
+
+func (s *Server) handleApplyNodeRuntime(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	id := r.PathValue("id")
+	node, err := s.store.GetNode(id)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	var req actions.RuntimeTuneRequest
+	if err := decodeJSONBody(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var snapPtr *model.ProbeSnapshot
+	if snap, ok := s.store.GetSnapshot(node.ID); ok {
+		snapCopy := snap
+		snapPtr = &snapCopy
+	}
+	res, err := s.modes.ApplyRuntimeConfig(r.Context(), node, s.cfg.Hostname, snapPtr, req)
+	if err != nil {
+		switch {
+		case errors.Is(err, actions.ErrRuntimeControlDisabled):
+			writeError(w, http.StatusForbidden, err.Error())
+		case errors.Is(err, actions.ErrInvalidRuntimeConfig):
+			writeError(w, http.StatusBadRequest, err.Error())
+		default:
+			writeError(w, http.StatusBadGateway, err.Error())
+		}
+		return
+	}
+	if !req.DryRun && s.prober != nil {
+		go func(n model.Node) {
+			timer := time.NewTimer(3 * time.Second)
+			defer timer.Stop()
+			<-timer.C
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			snap := s.prober.ProbeNode(ctx, n)
+			s.store.SetSnapshot(snap)
+		}(node)
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) handleSwitchMode(w http.ResponseWriter, r *http.Request) {

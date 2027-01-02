@@ -723,3 +723,144 @@ func TestEmbeddedUIOfflineAndBadges(t *testing.T) {
 		}
 	}
 }
+
+func TestServerResourcesAndRuntimeEndpoints(t *testing.T) {
+	st, err := store.Open(t.TempDir())
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	node := model.Node{
+		ID:               "gpu-01",
+		Hostname:         "linux-box",
+		TailscaleAddress: "100.64.0.10",
+		Address:          "192.0.2.20",
+		Port:             8003,
+		Enabled:          true,
+		RuntimeControl: &model.RuntimeControl{
+			Enabled:  true,
+			Driver:   "llamacpp_systemd",
+			Unit:     "llama-worker.service",
+			EnvFile:  "/etc/llmmesh/gpu-01-runtime.env",
+			MinCtx:   8192,
+			MaxCtx:   262144,
+			MinSlots: 1,
+			MaxSlots: 8,
+			SSHUser:  "ops",
+			SSHHost:  "100.64.0.10",
+			UseSudo:  true,
+		},
+	}
+	if _, err := st.CreateNode(node); err != nil {
+		t.Fatalf("CreateNode: %v", err)
+	}
+	st.SetSnapshot(model.ProbeSnapshot{
+		NodeID:          "gpu-01",
+		Online:          true,
+		Status:          "online",
+		DetectedBackend: model.BackendLlamaCpp,
+		DetectedCtx:     131072,
+		SlotsTotal:      2,
+	})
+
+	const secret = "tok-v06-test"
+	runner := &fakeRunner{}
+	// Primary server with auth & mode control enabled.
+	srv := New(st, nil, actions.NewController(true, runner), Config{
+		Hostname: "ctrl-host",
+		APIToken: secret,
+	})
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// POST /resources requires Bearer token when auth enabled.
+	resp, err := http.Post(ts.URL+"/api/v1/nodes/gpu-01/resources", "application/json", strings.NewReader(`{}`))
+	if err != nil || resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on unauthenticated POST /resources, got %v %v", resp, err)
+	}
+	_ = resp.Body.Close()
+
+	// GET /runtime returns computed total ctx (131072 * 2 = 262144).
+	resp, err = http.Get(ts.URL + "/api/v1/nodes/gpu-01/runtime")
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET /runtime failed: %v %v", resp, err)
+	}
+	if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("expected Cache-Control: no-store on GET /runtime, got %q", cc)
+	}
+	var rtStatus actions.RuntimeStatus
+	if err := json.NewDecoder(resp.Body).Decode(&rtStatus); err != nil {
+		t.Fatalf("decode runtime status: %v", err)
+	}
+	_ = resp.Body.Close()
+	if !rtStatus.Enabled || !rtStatus.ServerEnabled || rtStatus.CurrentTotalCtx != 262144 || rtStatus.CurrentPerSlotCtx != 131072 || rtStatus.CurrentSlots != 2 {
+		t.Fatalf("unexpected runtime status: %+v", rtStatus)
+	}
+
+	// POST /runtime dry_run=true returns 200 without invoking runner.
+	reqDry, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/nodes/gpu-01/runtime", strings.NewReader(`{"ctx_size":65536,"slots":2,"ctx_mode":"per_slot","dry_run":true}`))
+	reqDry.Header.Set("Authorization", "Bearer "+secret)
+	reqDry.Header.Set("Content-Type", "application/json")
+	resp, err = http.DefaultClient.Do(reqDry)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /runtime dry_run expected 200, got %v %v", resp, err)
+	}
+	_ = resp.Body.Close()
+	if len(runner.calls) != 0 {
+		t.Fatalf("dry_run must not invoke runner, got %v", runner.calls)
+	}
+
+	// POST /runtime out-of-range returns 400.
+	reqBad, _ := http.NewRequest(http.MethodPost, ts.URL+"/api/v1/nodes/gpu-01/runtime", strings.NewReader(`{"ctx_size":262144,"slots":4,"ctx_mode":"per_slot"}`))
+	reqBad.Header.Set("Authorization", "Bearer "+secret)
+	reqBad.Header.Set("Content-Type", "application/json")
+	resp, err = http.DefaultClient.Do(reqBad)
+	if err != nil || resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for out-of-range runtime config, got %v %v", resp, err)
+	}
+	_ = resp.Body.Close()
+
+	// POST /runtime when server mode control disabled returns 403.
+	disabledSrv := New(st, nil, actions.NewController(false, runner), Config{
+		Hostname: "ctrl-host",
+		APIToken: secret,
+	})
+	tsDisabled := httptest.NewServer(disabledSrv.Handler())
+	defer tsDisabled.Close()
+	reqForb, _ := http.NewRequest(http.MethodPost, tsDisabled.URL+"/api/v1/nodes/gpu-01/runtime", strings.NewReader(`{"ctx_size":65536,"slots":2,"dry_run":true}`))
+	reqForb.Header.Set("Authorization", "Bearer "+secret)
+	reqForb.Header.Set("Content-Type", "application/json")
+	resp, err = http.DefaultClient.Do(reqForb)
+	if err != nil || resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 when mode control disabled, got %v %v", resp, err)
+	}
+	_ = resp.Body.Close()
+
+	// Read-only follower allows POST /resources but rejects POST /runtime with 405.
+	roSrv := New(st, nil, actions.NewController(true, runner), Config{
+		Hostname: "ctrl-host",
+		APIToken: secret,
+		ReadOnly: true,
+	})
+	tsRO := httptest.NewServer(roSrv.Handler())
+	defer tsRO.Close()
+
+	reqResRO, _ := http.NewRequest(http.MethodPost, tsRO.URL+"/api/v1/nodes/gpu-01/resources", strings.NewReader(`{}`))
+	reqResRO.Header.Set("Authorization", "Bearer "+secret)
+	resp, err = http.DefaultClient.Do(reqResRO)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		t.Fatalf("expected 200 on follower POST /resources, got %v %v", resp, err)
+	}
+	if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("expected Cache-Control: no-store on POST /resources, got %q", cc)
+	}
+	_ = resp.Body.Close()
+
+	reqRTRO, _ := http.NewRequest(http.MethodPost, tsRO.URL+"/api/v1/nodes/gpu-01/runtime", strings.NewReader(`{"ctx_size":65536,"slots":2,"dry_run":true}`))
+	reqRTRO.Header.Set("Authorization", "Bearer "+secret)
+	reqRTRO.Header.Set("Content-Type", "application/json")
+	resp, err = http.DefaultClient.Do(reqRTRO)
+	if err != nil || resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 on follower POST /runtime, got %v %v", resp, err)
+	}
+	_ = resp.Body.Close()
+}

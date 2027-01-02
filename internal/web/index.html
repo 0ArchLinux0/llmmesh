@@ -167,6 +167,44 @@
   }
   .mode-bar .mode-head { font-size: 11px; color: var(--amber); font-weight: 600; text-transform: uppercase; letter-spacing: .05em; }
   .mode-btns { display: flex; flex-wrap: wrap; gap: 6px; }
+  .res-box {
+    background: var(--bg-input); border: 1px solid var(--border);
+    border-radius: 6px; padding: 8px 10px; display: flex; flex-direction: column; gap: 6px;
+    font-size: 12px;
+  }
+  .res-head {
+    display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    font-size: 11px; color: var(--text-muted); font-family: var(--mono);
+  }
+  .res-row { display: flex; flex-direction: column; gap: 3px; }
+  .res-row-top {
+    display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    font-family: var(--mono); font-size: 11.5px;
+  }
+  .res-bar {
+    height: 5px; border-radius: 999px; background: #1e293b; overflow: hidden;
+  }
+  .res-bar > span {
+    display: block; height: 100%; border-radius: 999px; background: var(--sky);
+    transition: width .2s ease;
+  }
+  .res-bar.ok > span { background: var(--green); }
+  .res-bar.warn > span { background: var(--amber); }
+  .res-bar.crit > span { background: var(--rose); }
+  .res-warn {
+    font-size: 11.5px; color: #fde68a; background: rgba(245, 158, 11, 0.1);
+    border: 1px solid rgba(245, 158, 11, 0.35); border-radius: 5px; padding: 5px 8px;
+  }
+  .rt-presets { display: flex; flex-wrap: wrap; gap: 6px; }
+  .rt-summary {
+    background: var(--bg-input); border: 1px solid var(--border-hi); border-radius: 6px;
+    padding: 8px 10px; font-family: var(--mono); font-size: 12px; color: var(--sky);
+  }
+  .rt-preview {
+    margin: 0; padding: 10px; background: var(--bg-input); border: 1px solid var(--border);
+    border-radius: 6px; font-family: var(--mono); font-size: 11.5px; color: #cbd5e1;
+    max-height: 180px; overflow: auto; white-space: pre-wrap;
+  }
 
   /* Tables */
   .table-wrap {
@@ -819,6 +857,46 @@
   </form>
 </dialog>
 
+<!-- RUNTIME TUNING MODAL (CONTEXT & SLOTS) -->
+<dialog id="dlg-runtime" class="wide">
+  <div class="dlg-head">
+    <h3 id="dlg-runtime-title">Context &amp; Slots Tuning</h3>
+    <button type="button" class="sm" onclick="document.getElementById('dlg-runtime').close()">Close</button>
+  </div>
+  <div class="dlg-body">
+    <div id="rt-current-info" class="meta-row" style="font-family:var(--mono);font-size:12px;"></div>
+    <div class="form-row">
+      <label>Quick Presets</label>
+      <div id="rt-presets" class="rt-presets"></div>
+    </div>
+    <div class="dlg-grid2">
+      <div class="form-row">
+        <label id="rt-ctx-label">Context per Slot (tokens)</label>
+        <input id="rt-ctx-input" type="number" min="256" step="1024">
+      </div>
+      <div class="form-row">
+        <label id="rt-slots-label">Parallel Slots</label>
+        <input id="rt-slots-input" type="number" min="1" max="256" step="1">
+      </div>
+    </div>
+    <div id="rt-summary" class="rt-summary"></div>
+    <div id="rt-error" class="res-warn" style="display:none;color:#fecdd3;background:var(--rose-bg);border-color:rgba(244,63,94,.45);"></div>
+    <div id="rt-restart-warn" class="res-warn">
+      Applying changes restarts the inference worker service and drops in-flight requests until the model reloads.
+    </div>
+    <label id="rt-confirm-wrap" style="display:none;align-items:center;gap:8px;font-size:12.5px;">
+      <input id="rt-confirm-check" type="checkbox" style="width:auto;">
+      <span>I understand this will restart the worker and reload the model.</span>
+    </label>
+    <pre id="rt-preview" class="rt-preview" style="display:none;"></pre>
+  </div>
+  <div class="dlg-foot">
+    <button type="button" onclick="document.getElementById('dlg-runtime').close()">Cancel</button>
+    <button type="button" id="btn-rt-dry-run">Dry Run</button>
+    <button type="button" class="primary" id="btn-rt-apply">Apply &amp; Restart</button>
+  </div>
+</dialog>
+
 <!-- TOKEN MODAL -->
 <dialog id="dlg-token">
   <form id="form-token" method="dialog">
@@ -1026,6 +1104,10 @@
     chatAttachments: [],
     chatAbort: null,
     chatStreaming: false,
+    nodeResources: {},
+    nodeResourcesLoading: {},
+    runtimeStatus: null,
+    runtimeNodeId: null,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -1140,6 +1222,74 @@
     if (!sec || sec < 60) return `${sec || 0}s uptime`;
     const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60);
     return h > 0 ? `${h}h ${m}m uptime` : `${m}m uptime`;
+  }
+
+  function fmtGB(mb) {
+    const v = Number(mb || 0) / 1024;
+    return v >= 100 ? v.toFixed(0) : v.toFixed(1);
+  }
+
+  function barLevel(used, total) {
+    if (!total || total <= 0) return 'ok';
+    const pct = (used / total) * 100;
+    if (pct >= 80) return 'crit';
+    if (pct >= 50) return 'warn';
+    return 'ok';
+  }
+
+  function renderResourceBox(nodeId) {
+    const r = state.nodeResources[nodeId];
+    if (!r) return '';
+    const rows = [];
+    if (Array.isArray(r.gpus)) {
+      for (const g of r.gpus) {
+        if (g.total_mb > 0) {
+          const pct = Math.min(100, Math.max(0, Math.round((g.used_mb / g.total_mb) * 100)));
+          const tag = g.unified ? 'Unified' : `GPU ${g.index}`;
+          rows.push(`<div class="res-row">
+            <div class="res-row-top">
+              <span>${esc(tag)} · ${esc(g.name)}</span>
+              <span><strong>${fmtGB(g.free_mb)} GB free</strong> (${fmtGB(g.used_mb)}/${fmtGB(g.total_mb)} GB)</span>
+            </div>
+            <div class="res-bar ${barLevel(g.used_mb, g.total_mb)}"><span style="width:${pct}%"></span></div>
+          </div>`);
+        } else {
+          rows.push(`<div class="res-row"><div class="res-row-top"><span>GPU ${esc(g.index)} · ${esc(g.name)}</span><span style="color:var(--text-muted);">VRAM unavailable</span></div></div>`);
+        }
+      }
+    }
+    if (r.ram && r.ram.total_mb > 0) {
+      const pct = Math.min(100, Math.max(0, Math.round((r.ram.used_mb / r.ram.total_mb) * 100)));
+      rows.push(`<div class="res-row">
+        <div class="res-row-top">
+          <span>RAM</span>
+          <span><strong>${fmtGB(r.ram.available_mb)} GB avail</strong> (${fmtGB(r.ram.used_mb)}/${fmtGB(r.ram.total_mb)} GB)</span>
+        </div>
+        <div class="res-bar ${barLevel(r.ram.used_mb, r.ram.total_mb)}"><span style="width:${pct}%"></span></div>
+      </div>`);
+    }
+    if (r.swap && r.swap.total_mb > 0) {
+      const pct = Math.min(100, Math.max(0, Math.round((r.swap.used_mb / r.swap.total_mb) * 100)));
+      const lvl = barLevel(r.swap.used_mb, r.swap.total_mb);
+      const valColor = lvl === 'crit' ? 'var(--rose)' : lvl === 'warn' ? 'var(--amber)' : 'var(--text)';
+      rows.push(`<div class="res-row">
+        <div class="res-row-top">
+          <span>Swap</span>
+          <span style="color:${valColor};">${fmtGB(r.swap.used_mb)}/${fmtGB(r.swap.total_mb)} GB (${fmtGB(r.swap.free_mb)} GB free)</span>
+        </div>
+        <div class="res-bar ${lvl}"><span style="width:${pct}%"></span></div>
+      </div>`);
+    }
+    const warns = (r.warnings || []).map(w => `<div class="res-warn">${esc(w)}</div>`).join('');
+    const ts = r.collected_at ? new Date(r.collected_at).toLocaleTimeString() : '';
+    return `<div class="res-box">
+      <div class="res-head">
+        <span>On-demand (${esc(r.source)} · ${esc(r.os)})${ts ? ' · Checked at ' + esc(ts) : ''}</span>
+        <button type="button" class="sm" style="padding:1px 6px;" data-action="dismiss-resources" data-id="${esc(nodeId)}" title="Dismiss">×</button>
+      </div>
+      ${rows.join('')}
+      ${warns}
+    </div>`;
   }
 
   async function refreshAll() {
@@ -1298,10 +1448,13 @@
           </div>
         </div>
         <div class="models-list">${modelRows}</div>
+        ${renderResourceBox(n.id)}
         ${modeHtml}
         <div class="card-actions">
-          <div style="display:flex;gap:6px;">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
             <button class="sm" data-action="probe-node" data-id="${esc(n.id)}">Probe</button>
+            <button class="sm" data-action="check-resources" data-id="${esc(n.id)}" ${state.nodeResourcesLoading[n.id] ? 'disabled' : ''}>${state.nodeResourcesLoading[n.id] ? 'Reading…' : 'Memory'}</button>
+            ${n.runtime_control && n.runtime_control.enabled && !isReadOnly ? `<button class="sm" data-action="tune-runtime" data-id="${esc(n.id)}" ${!modeGlobal ? 'disabled title="Enable LLMMESH_ENABLE_MODE_CONTROL=true on server"' : ''}>Ctx / Slots</button>` : ''}
             ${isReadOnly ? '' : `<button class="sm" data-action="edit-node" data-id="${esc(n.id)}">Edit</button>`}
           </div>
           ${isReadOnly ? '' : `<button class="sm danger" data-action="del-node" data-id="${esc(n.id)}">Delete</button>`}
@@ -1404,6 +1557,22 @@
         await api(`/api/v1/nodes/${encodeURIComponent(id)}/probe`, { method: 'POST' });
         toast(`Probed node ${id}`);
         await refreshAll();
+      } else if (act === 'check-resources') {
+        state.nodeResourcesLoading[id] = true;
+        renderNodes();
+        try {
+          const res = await api(`/api/v1/nodes/${encodeURIComponent(id)}/resources`, { method: 'POST', body: '{}' });
+          state.nodeResources[id] = res;
+          toast(`Checked memory/swap for ${id} (${res.duration_ms}ms)`);
+        } finally {
+          state.nodeResourcesLoading[id] = false;
+          renderNodes();
+        }
+      } else if (act === 'dismiss-resources') {
+        delete state.nodeResources[id];
+        renderNodes();
+      } else if (act === 'tune-runtime') {
+        await openRuntimeModal(id);
       } else if (act === 'del-node') {
         if (!confirm(`Delete node "${id}"?`)) return;
         await api(`/api/v1/nodes/${encodeURIComponent(id)}`, { method: 'DELETE' });
@@ -1434,6 +1603,179 @@
       btn.disabled = false;
     }
   });
+
+  function runtimePresetsFor(st) {
+    if (!st) return [];
+    const minC = st.min_ctx || 4096, maxC = st.max_ctx || 262144;
+    const minS = st.min_slots || 1, maxS = st.max_slots || 16;
+    if (st.driver === 'llamacpp_systemd') {
+      const cands = [
+        { label: '128k × 1', ctx: 131072, slots: 1 },
+        { label: '128k × 2 (256k)', ctx: 131072, slots: 2 },
+        { label: '64k × 2 (128k)', ctx: 65536, slots: 2 },
+        { label: '64k × 4 (256k)', ctx: 65536, slots: 4 },
+        { label: '32k × 4 (128k)', ctx: 32768, slots: 4 },
+      ];
+      return cands.filter(p => p.slots >= minS && p.slots <= maxS && (p.ctx * p.slots) >= minC && (p.ctx * p.slots) <= maxC);
+    }
+    const cands = [
+      { label: '128k · 8 conc', ctx: 131072, slots: 8 },
+      { label: '128k · 4 conc', ctx: 131072, slots: 4 },
+      { label: '64k · 8 conc', ctx: 65536, slots: 8 },
+      { label: '64k · 4 conc', ctx: 65536, slots: 4 },
+      { label: '32k · 8 conc', ctx: 32768, slots: 8 },
+    ];
+    return cands.filter(p => p.slots >= minS && p.slots <= maxS && p.ctx >= minC && p.ctx <= maxC);
+  }
+
+  function fmtK(tokens) {
+    if (!tokens || tokens <= 0) return '—';
+    return tokens % 1024 === 0 ? `${tokens / 1024}k` : String(tokens);
+  }
+
+  function validateAndUpdateRuntimeSummary() {
+    const st = state.runtimeStatus;
+    if (!st) return false;
+    const ctxVal = parseInt($('rt-ctx-input').value, 10) || 0;
+    const slotsVal = parseInt($('rt-slots-input').value, 10) || 0;
+    const minC = st.min_ctx || 4096, maxC = st.max_ctx || 262144;
+    const minS = st.min_slots || 1, maxS = st.max_slots || 16;
+    const errEl = $('rt-error');
+    const sumEl = $('rt-summary');
+
+    let errMsg = '';
+    if (slotsVal < minS || slotsVal > maxS) {
+      errMsg = `Slots must be between ${minS} and ${maxS}.`;
+    } else if (st.driver === 'llamacpp_systemd') {
+      const total = ctxVal * slotsVal;
+      sumEl.textContent = `Total KV (-c) = ${total.toLocaleString()} (${fmtK(total)}) = ${fmtK(ctxVal)}/slot × ${slotsVal} slot${slotsVal === 1 ? '' : 's'}`;
+      if (ctxVal <= 0 || total < minC || total > maxC) {
+        errMsg = `Total ctx (${total.toLocaleString()}) must be between ${minC.toLocaleString()} and ${maxC.toLocaleString()}.`;
+      }
+    } else {
+      sumEl.textContent = `Max Context = ${ctxVal.toLocaleString()} (${fmtK(ctxVal)}) · Max Concurrent Requests = ${slotsVal}`;
+      if (ctxVal < minC || ctxVal > maxC) {
+        errMsg = `Context (${ctxVal.toLocaleString()}) must be between ${minC.toLocaleString()} and ${maxC.toLocaleString()}.`;
+      }
+    }
+    if (errMsg) {
+      errEl.textContent = errMsg;
+      errEl.style.display = '';
+      $('btn-rt-dry-run').disabled = true;
+      $('btn-rt-apply').disabled = true;
+      return false;
+    }
+    errEl.style.display = 'none';
+    $('btn-rt-dry-run').disabled = false;
+    $('btn-rt-apply').disabled = st.require_confirmation ? !$('rt-confirm-check').checked : false;
+    return true;
+  }
+
+  async function openRuntimeModal(nodeId) {
+    const st = await api(`/api/v1/nodes/${encodeURIComponent(nodeId)}/runtime`);
+    state.runtimeStatus = st;
+    state.runtimeNodeId = nodeId;
+    $('dlg-runtime-title').textContent = `Context & Slots: ${nodeId}`;
+    $('rt-preview').style.display = 'none';
+    $('rt-preview').textContent = '';
+
+    const parts = [];
+    if (st.driver) parts.push(`driver=${st.driver}`);
+    if (st.unit) parts.push(`unit=${st.unit}`);
+    if (st.current_per_slot_ctx > 0) parts.push(`live=${fmtK(st.current_per_slot_ctx)}/slot`);
+    if (st.current_slots > 0) parts.push(`slots=${st.current_slots}`);
+    if (st.current_total_ctx > 0 && st.driver === 'llamacpp_systemd') parts.push(`total=${fmtK(st.current_total_ctx)}`);
+    $('rt-current-info').textContent = parts.join(' · ');
+
+    if (st.driver === 'llamacpp_systemd') {
+      $('rt-ctx-label').textContent = `Context per Slot (${fmtK(st.min_ctx)}–${fmtK(st.max_ctx)} total)`;
+      $('rt-slots-label').textContent = `Parallel Slots (${st.min_slots}–${st.max_slots})`;
+    } else {
+      $('rt-ctx-label').textContent = `Max Context Window (${fmtK(st.min_ctx)}–${fmtK(st.max_ctx)})`;
+      $('rt-slots-label').textContent = `Max Concurrent Requests (${st.min_slots}–${st.max_slots})`;
+    }
+    $('rt-ctx-input').value = st.current_per_slot_ctx || Math.min(st.max_ctx || 131072, 131072);
+    $('rt-slots-input').value = st.current_slots || st.min_slots || 1;
+    $('rt-slots-input').min = String(st.min_slots || 1);
+    $('rt-slots-input').max = String(st.max_slots || 16);
+
+    const warnParts = ['Applying changes restarts the worker service and drops in-flight requests until the model reloads.'];
+    if (st.warning_note) warnParts.push(st.warning_note);
+    $('rt-restart-warn').textContent = warnParts.join(' ');
+    $('rt-confirm-check').checked = false;
+    $('rt-confirm-wrap').style.display = st.require_confirmation ? 'flex' : 'none';
+
+    const presets = runtimePresetsFor(st);
+    const pBox = $('rt-presets');
+    pBox.innerHTML = presets.map(p =>
+      `<button type="button" class="sm" data-rt-ctx="${p.ctx}" data-rt-slots="${p.slots}">${esc(p.label)}</button>`
+    ).join('');
+    pBox.querySelectorAll('button[data-rt-ctx]').forEach(b => {
+      b.addEventListener('click', () => {
+        $('rt-ctx-input').value = b.dataset.rtCtx;
+        $('rt-slots-input').value = b.dataset.rtSlots;
+        validateAndUpdateRuntimeSummary();
+      });
+    });
+
+    validateAndUpdateRuntimeSummary();
+    $('dlg-runtime').showModal();
+  }
+
+  async function submitRuntimeTune(dryRun) {
+    const st = state.runtimeStatus;
+    const nodeId = state.runtimeNodeId;
+    if (!st || !nodeId || !validateAndUpdateRuntimeSummary()) return;
+    if (!dryRun && !confirm(`Restart "${nodeId}" (${st.unit}) with new context/slot settings?`)) return;
+
+    const payload = {
+      ctx_size: parseInt($('rt-ctx-input').value, 10),
+      slots: parseInt($('rt-slots-input').value, 10),
+      ctx_mode: st.driver === 'llamacpp_systemd' ? 'per_slot' : 'total',
+      dry_run: !!dryRun,
+    };
+    const btn = dryRun ? $('btn-rt-dry-run') : $('btn-rt-apply');
+    btn.disabled = true;
+    try {
+      const res = await api(`/api/v1/nodes/${encodeURIComponent(nodeId)}/runtime`, {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      if (dryRun) {
+        const lines = [
+          `Dry-run OK (${res.driver} · ${res.unit})`,
+          `Applied: total=${res.applied_total_ctx.toLocaleString()}, per_slot=${res.applied_per_slot_ctx.toLocaleString()}, slots=${res.applied_slots}`,
+          `Files: ${(res.updated_files || []).join(', ')}`,
+          `Commands:`,
+          ...(res.commands || []).map(c => '  ' + c.join(' ')),
+        ];
+        $('rt-preview').textContent = lines.join('\n');
+        $('rt-preview').style.display = 'block';
+      } else {
+        $('dlg-runtime').close();
+        toast(`Applied ${fmtK(res.applied_per_slot_ctx)}/slot × ${res.applied_slots} on ${nodeId}; reloading worker…`);
+        // Schedule 3 gentle one-shot probes to pick up new live ctx/slots once reload completes.
+        for (const delay of [2000, 6000, 12000]) {
+          setTimeout(async () => {
+            try {
+              await api(`/api/v1/nodes/${encodeURIComponent(nodeId)}/probe`, { method: 'POST', noAuthModal: true });
+              await refreshAll();
+            } catch (_) {}
+          }, delay);
+        }
+      }
+    } catch (e) {
+      toast('Runtime tuning failed: ' + e.message, 'err');
+    } finally {
+      validateAndUpdateRuntimeSummary();
+    }
+  }
+
+  $('rt-ctx-input').addEventListener('input', validateAndUpdateRuntimeSummary);
+  $('rt-slots-input').addEventListener('input', validateAndUpdateRuntimeSummary);
+  $('rt-confirm-check').addEventListener('change', validateAndUpdateRuntimeSummary);
+  $('btn-rt-dry-run').addEventListener('click', () => submitRuntimeTune(true));
+  $('btn-rt-apply').addEventListener('click', () => submitRuntimeTune(false));
 
   function openNodeModal(editId = null) {
     const form = $('form-node');

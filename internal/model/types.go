@@ -65,6 +65,40 @@ type ModeControl struct {
 	Modes           map[string]ModeProfile `json:"modes,omitempty" yaml:"modes,omitempty"`
 }
 
+// RuntimeControl configures opt-in, allowlisted context & slot tuning with service restart.
+type RuntimeControl struct {
+	Enabled             bool   `json:"enabled" yaml:"enabled"`
+	Driver              string `json:"driver" yaml:"driver"`
+	Unit                string `json:"unit" yaml:"unit"`
+	EnvFile             string `json:"env_file,omitempty" yaml:"env_file,omitempty"`
+	StateDir            string `json:"state_dir,omitempty" yaml:"state_dir,omitempty"`
+	ModelKey            string `json:"model_key,omitempty" yaml:"model_key,omitempty"`
+	CtxEnvVar           string `json:"ctx_env_var,omitempty" yaml:"ctx_env_var,omitempty"`
+	ParallelEnvVar      string `json:"parallel_env_var,omitempty" yaml:"parallel_env_var,omitempty"`
+	MinCtx              int    `json:"min_ctx,omitempty" yaml:"min_ctx,omitempty"`
+	MaxCtx              int    `json:"max_ctx,omitempty" yaml:"max_ctx,omitempty"`
+	MinSlots            int    `json:"min_slots,omitempty" yaml:"min_slots,omitempty"`
+	MaxSlots            int    `json:"max_slots,omitempty" yaml:"max_slots,omitempty"`
+	RequireConfirmation bool   `json:"require_confirmation,omitempty" yaml:"require_confirmation,omitempty"`
+	WarningNote         string `json:"warning_note,omitempty" yaml:"warning_note,omitempty"`
+	SSHUser             string `json:"ssh_user,omitempty" yaml:"ssh_user,omitempty"`
+	SSHHost             string `json:"ssh_host,omitempty" yaml:"ssh_host,omitempty"`
+	SSHPort             int    `json:"ssh_port,omitempty" yaml:"ssh_port,omitempty"`
+	SSHIdentityFile     string `json:"ssh_identity_file,omitempty" yaml:"ssh_identity_file,omitempty"`
+	StrictHostKey       string `json:"strict_host_key,omitempty" yaml:"strict_host_key,omitempty"`
+	UseSudo             bool   `json:"use_sudo,omitempty" yaml:"use_sudo,omitempty"`
+}
+
+// ResourceProbe configures optional read-only SSH overrides for on-demand GPU/RAM/Swap inspection.
+type ResourceProbe struct {
+	SSHUser         string `json:"ssh_user,omitempty" yaml:"ssh_user,omitempty"`
+	SSHHost         string `json:"ssh_host,omitempty" yaml:"ssh_host,omitempty"`
+	SSHPort         int    `json:"ssh_port,omitempty" yaml:"ssh_port,omitempty"`
+	SSHIdentityFile string `json:"ssh_identity_file,omitempty" yaml:"ssh_identity_file,omitempty"`
+	StrictHostKey   string `json:"strict_host_key,omitempty" yaml:"strict_host_key,omitempty"`
+	OS              string `json:"os,omitempty" yaml:"os,omitempty"`
+}
+
 // Node represents a single LLM inference endpoint on a cluster machine.
 type Node struct {
 	ID               string            `json:"id" yaml:"id"`
@@ -87,6 +121,8 @@ type Node struct {
 	Capabilities     ModelCapabilities `json:"capabilities,omitempty" yaml:"capabilities,omitempty"`
 	Enabled          bool              `json:"enabled" yaml:"enabled"`
 	ModeControl      *ModeControl      `json:"mode_control,omitempty" yaml:"mode_control,omitempty"`
+	RuntimeControl   *RuntimeControl   `json:"runtime_control,omitempty" yaml:"runtime_control,omitempty"`
+	ResourceProbe    *ResourceProbe    `json:"resource_probe,omitempty" yaml:"resource_probe,omitempty"`
 	Notes            string            `json:"notes,omitempty" yaml:"notes,omitempty"`
 	CreatedAt        time.Time         `json:"created_at,omitempty" yaml:"created_at,omitempty"`
 	UpdatedAt        time.Time         `json:"updated_at,omitempty" yaml:"updated_at,omitempty"`
@@ -165,6 +201,8 @@ var (
 	idPattern          = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
 	envVarPattern      = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,127}$`)
 	systemdUnitPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9@_.-]{0,127}\.service$`)
+	launchdLabelPat    = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
+	safeAbsPathPat     = regexp.MustCompile(`^/[a-zA-Z0-9._/-]+$`)
 	sshUserPattern     = regexp.MustCompile(`^[a-zA-Z0-9_.-]{1,64}$`)
 	sshHostPattern     = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9.:_-]{0,252}$`)
 	modeNamePattern    = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
@@ -259,6 +297,16 @@ func NormalizeAndValidateNode(n *Node) error {
 
 	if n.ModeControl != nil {
 		if err := ValidateModeControl(n.ID, n.ModeControl); err != nil {
+			return err
+		}
+	}
+	if n.RuntimeControl != nil {
+		if err := ValidateRuntimeControl(n.ID, n.RuntimeControl); err != nil {
+			return err
+		}
+	}
+	if n.ResourceProbe != nil {
+		if err := ValidateResourceProbe(n.ID, n.ResourceProbe); err != nil {
 			return err
 		}
 	}
@@ -369,9 +417,159 @@ func NormalizeAndValidateRole(r *Role) error {
 	return nil
 }
 
+// ValidateRuntimeControl applies safe defaults and validates opt-in context/slot tuning config.
+func ValidateRuntimeControl(nodeID string, rc *RuntimeControl) error {
+	if rc == nil {
+		return nil
+	}
+	rc.Driver = strings.ToLower(strings.TrimSpace(rc.Driver))
+	if rc.Driver != "llamacpp_systemd" && rc.Driver != "omlx_launchd" {
+		return fmt.Errorf("node %q: runtime_control driver must be 'llamacpp_systemd' or 'omlx_launchd', got %q", nodeID, rc.Driver)
+	}
+	rc.Unit = strings.TrimSpace(rc.Unit)
+	rc.EnvFile = strings.TrimSpace(rc.EnvFile)
+	rc.StateDir = strings.TrimSpace(rc.StateDir)
+	rc.ModelKey = strings.TrimSpace(rc.ModelKey)
+	if hasControlChars(rc.ModelKey) {
+		return fmt.Errorf("node %q: runtime_control model_key must not contain control characters", nodeID)
+	}
+	rc.WarningNote = strings.TrimSpace(rc.WarningNote)
+	rc.CtxEnvVar = strings.TrimSpace(rc.CtxEnvVar)
+	if rc.CtxEnvVar == "" {
+		rc.CtxEnvVar = "LLAMA_CTX_SIZE"
+	}
+	if !envVarPattern.MatchString(rc.CtxEnvVar) {
+		return fmt.Errorf("node %q: runtime_control ctx_env_var %q is invalid", nodeID, rc.CtxEnvVar)
+	}
+	rc.ParallelEnvVar = strings.TrimSpace(rc.ParallelEnvVar)
+	if rc.ParallelEnvVar == "" {
+		rc.ParallelEnvVar = "LLAMA_PARALLEL"
+	}
+	if !envVarPattern.MatchString(rc.ParallelEnvVar) {
+		return fmt.Errorf("node %q: runtime_control parallel_env_var %q is invalid", nodeID, rc.ParallelEnvVar)
+	}
+
+	switch rc.Driver {
+	case "llamacpp_systemd":
+		if !IsValidSystemdUnit(rc.Unit) {
+			return fmt.Errorf("node %q: runtime_control unit %q must be a valid systemd .service unit", nodeID, rc.Unit)
+		}
+		if !IsSafeAbsPath(rc.EnvFile) {
+			return fmt.Errorf("node %q: runtime_control env_file %q must be a safe absolute path", nodeID, rc.EnvFile)
+		}
+	case "omlx_launchd":
+		if !IsValidLaunchdLabel(rc.Unit) {
+			return fmt.Errorf("node %q: runtime_control unit %q must be a valid launchd label", nodeID, rc.Unit)
+		}
+		if !IsSafeAbsPath(rc.StateDir) {
+			return fmt.Errorf("node %q: runtime_control state_dir %q must be a safe absolute path", nodeID, rc.StateDir)
+		}
+	}
+
+	if rc.MinCtx == 0 {
+		rc.MinCtx = 4096
+	}
+	if rc.MaxCtx == 0 {
+		rc.MaxCtx = 262144
+	}
+	if rc.MinCtx < 256 || rc.MaxCtx < rc.MinCtx {
+		return fmt.Errorf("node %q: runtime_control ctx bounds invalid (%d..%d)", nodeID, rc.MinCtx, rc.MaxCtx)
+	}
+	if rc.MinSlots == 0 {
+		rc.MinSlots = 1
+	}
+	if rc.MaxSlots == 0 {
+		rc.MaxSlots = 16
+	}
+	if rc.MinSlots < 1 || rc.MaxSlots < rc.MinSlots || rc.MaxSlots > 256 {
+		return fmt.Errorf("node %q: runtime_control slots bounds invalid (%d..%d)", nodeID, rc.MinSlots, rc.MaxSlots)
+	}
+
+	rc.SSHUser = strings.TrimSpace(rc.SSHUser)
+	rc.SSHHost = strings.TrimSpace(rc.SSHHost)
+	rc.SSHIdentityFile = strings.TrimSpace(rc.SSHIdentityFile)
+	rc.StrictHostKey = strings.ToLower(strings.TrimSpace(rc.StrictHostKey))
+	if err := validateSSHFields(nodeID, "runtime_control", &rc.SSHUser, &rc.SSHHost, &rc.SSHPort, &rc.SSHIdentityFile, &rc.StrictHostKey); err != nil {
+		return err
+	}
+	return nil
+}
+
+// ValidateResourceProbe validates optional read-only SSH settings for on-demand resource inspection.
+func ValidateResourceProbe(nodeID string, rp *ResourceProbe) error {
+	if rp == nil {
+		return nil
+	}
+	rp.OS = strings.ToLower(strings.TrimSpace(rp.OS))
+	switch rp.OS {
+	case "", "auto", "linux", "darwin":
+	default:
+		return fmt.Errorf("node %q: resource_probe os must be auto, linux, or darwin, got %q", nodeID, rp.OS)
+	}
+	rp.SSHUser = strings.TrimSpace(rp.SSHUser)
+	rp.SSHHost = strings.TrimSpace(rp.SSHHost)
+	rp.SSHIdentityFile = strings.TrimSpace(rp.SSHIdentityFile)
+	rp.StrictHostKey = strings.ToLower(strings.TrimSpace(rp.StrictHostKey))
+	return validateSSHFields(nodeID, "resource_probe", &rp.SSHUser, &rp.SSHHost, &rp.SSHPort, &rp.SSHIdentityFile, &rp.StrictHostKey)
+}
+
+func validateSSHFields(nodeID, section string, user, host *string, port *int, identityFile, strictHostKey *string) error {
+	if *user != "" && !sshUserPattern.MatchString(*user) {
+		return fmt.Errorf("node %q: %s invalid ssh_user %q", nodeID, section, *user)
+	}
+	if *host != "" && !isValidHostOrIP(*host) {
+		return fmt.Errorf("node %q: %s invalid ssh_host %q", nodeID, section, *host)
+	}
+	if *port == 0 {
+		*port = 22
+	}
+	if *port < 1 || *port > 65535 {
+		return fmt.Errorf("node %q: %s ssh_port %d out of range", nodeID, section, *port)
+	}
+	if *identityFile != "" && !IsSafeAbsPath(*identityFile) {
+		return fmt.Errorf("node %q: %s ssh_identity_file %q must be a safe absolute path", nodeID, section, *identityFile)
+	}
+	if *strictHostKey == "" {
+		*strictHostKey = "yes"
+	}
+	switch *strictHostKey {
+	case "yes", "accept-new":
+	default:
+		return fmt.Errorf("node %q: %s strict_host_key must be 'yes' or 'accept-new', got %q", nodeID, section, *strictHostKey)
+	}
+	return nil
+}
+
 // IsValidSystemdUnit returns true if unit is a safe systemd .service unit name.
 func IsValidSystemdUnit(unit string) bool {
 	return systemdUnitPattern.MatchString(unit)
+}
+
+// IsValidLaunchdLabel returns true if label is a safe macOS launchd job label.
+func IsValidLaunchdLabel(label string) bool {
+	return launchdLabelPat.MatchString(label)
+}
+
+// IsSafeAbsPath returns true if p is an absolute POSIX path containing only safe characters and no ".." segments.
+func IsSafeAbsPath(p string) bool {
+	if !safeAbsPathPat.MatchString(p) {
+		return false
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == ".." {
+			return false
+		}
+	}
+	return true
+}
+
+func hasControlChars(s string) bool {
+	for _, r := range s {
+		if r < 0x20 || r == 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 func isValidHostOrIP(h string) bool {
@@ -439,6 +637,14 @@ func CloneNode(n Node) Node {
 			}
 		}
 		out.ModeControl = &mc
+	}
+	if n.RuntimeControl != nil {
+		rc := *n.RuntimeControl
+		out.RuntimeControl = &rc
+	}
+	if n.ResourceProbe != nil {
+		rp := *n.ResourceProbe
+		out.ResourceProbe = &rp
 	}
 	return out
 }
