@@ -557,12 +557,15 @@ func TestDesktopTwoInstancePairingAndOpenCode(t *testing.T) {
 
 	peerCfg := filepath.Join(tmp, "peer-cfg")
 	peerOC := filepath.Join(tmp, "peer-opencode", "opencode.json")
+	peerOMP := filepath.Join(tmp, "peer-omp")
+	peerPi := filepath.Join(tmp, "peer-pi")
 	peer, err := NewDesktopApp(AppOptions{
-		Version:            "v0.4.0-test",
+		Version:            "v0.5.0-test",
 		LocalListen:        "127.0.0.1:0",
 		DataDir:            filepath.Join(tmp, "peer-data"),
 		ConfigDir:          peerCfg,
-		OMPDir:             filepath.Join(tmp, "peer-omp"),
+		OMPDir:             peerOMP,
+		PiDir:              peerPi,
 		OpenCodeConfigPath: peerOC,
 		AutostartDir:       filepath.Join(tmp, "peer-auto"),
 		ProbeInterval:      10 * time.Second,
@@ -665,5 +668,20 @@ func TestDesktopTwoInstancePairingAndOpenCode(t *testing.T) {
 	ocRaw, _ := os.ReadFile(peerOC)
 	if !strings.Contains(string(ocRaw), "llmmesh-role-vision") || !strings.Contains(string(ocRaw), workerKey) {
 		t.Fatalf("unexpected peer opencode.json: %s", string(ocRaw))
+	}
+
+	// 6. Peer connects Pi -> isolated to peerPi + pi-extension.json (peerOMP stays empty)
+	code, piRes := postAuth(cBase, "/api/v1/setup/connect/pi", "primary-desktop-tok", map[string]any{
+		"transport":       "auto",
+		"include_secrets": true,
+	})
+	if code != http.StatusOK || piRes["installed_path"] == "" {
+		t.Fatalf("connect/pi failed: %d %+v", code, piRes)
+	}
+	if _, err := os.Stat(filepath.Join(peerOMP, "extensions", "llmmesh", "index.ts")); !os.IsNotExist(err) {
+		t.Fatalf("connect/pi leaked into peerOMP")
+	}
+	if _, err := os.Stat(filepath.Join(peerPi, "extensions", "llmmesh", "index.ts")); err != nil {
+		t.Fatalf("connect/pi missing index.ts in peerPi: %v", err)
 	}
 }

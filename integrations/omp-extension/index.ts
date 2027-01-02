@@ -3,6 +3,7 @@ import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
 
 const SDK_SCHEMA_VERSION = "llmmesh.sdk.v1";
+const CLIENT_KIND: "omp" | "pi" = "omp";
 const DEFAULT_TRANSPORT = "tailscale";
 const DEFAULT_TIMEOUT_MS = 1200;
 const PROBE_TIMEOUT_MS = 1500;
@@ -121,9 +122,20 @@ function parsePositiveInt(value: unknown, fallback: number): number {
 	return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
 }
 
+function resolveConfigBaseDir(): string {
+	const envDir = process.env.LLMMESH_CONFIG_DIR?.trim();
+	if (envDir) return expandHome(envDir);
+	const xdg = process.env.XDG_CONFIG_HOME?.trim();
+	if (xdg) return join(expandHome(xdg), "llmmesh");
+	return join(homedir(), ".config", "llmmesh");
+}
+
 async function loadConfig(): Promise<ExtensionConfig> {
+	const isPi = CLIENT_KIND === "pi";
+	const configBase = resolveConfigBaseDir();
 	const configPath = expandHome(
-		process.env.LLMMESH_OMP_CONFIG?.trim() || join(homedir(), ".config", "llmmesh", "omp-extension.json"),
+		(isPi ? process.env.LLMMESH_PI_CONFIG?.trim() : process.env.LLMMESH_OMP_CONFIG?.trim()) ||
+			join(configBase, isPi ? "pi-extension.json" : "omp-extension.json"),
 	);
 	let fileCfg: RawConfigFile = {};
 	try {
@@ -167,7 +179,7 @@ async function loadConfig(): Promise<ExtensionConfig> {
 	const cachePath = expandHome(
 		process.env.LLMMESH_CACHE_PATH?.trim() ||
 			(typeof fileCfg.cache_path === "string" && fileCfg.cache_path.trim()) ||
-			join(homedir(), ".cache", "llmmesh", "registry_cache.json"),
+			join(homedir(), ".cache", "llmmesh", isPi ? "pi_registry_cache.json" : "registry_cache.json"),
 	);
 
 	const timeoutMs = parsePositiveInt(
@@ -214,10 +226,12 @@ async function readCachedManifest(cachePath: string): Promise<SDKManifest | null
 }
 
 async function detectStaticModelsYmlCollisions(): Promise<string[]> {
-	const agentDirs = new Set<string>([
-		expandHome(process.env.PI_CODING_AGENT_DIR?.trim() || join(homedir(), ".omp", "agent")),
-		join(homedir(), ".omp", "agent"),
-	]);
+	const agentDirs =
+		CLIENT_KIND === "pi"
+			? new Set<string>([
+					expandHome(process.env.PI_CODING_AGENT_DIR?.trim() || join(homedir(), ".pi", "agent")),
+				])
+			: new Set<string>([join(homedir(), ".omp", "agent")]);
 	const found = new Set<string>();
 	for (const dir of agentDirs) {
 		try {

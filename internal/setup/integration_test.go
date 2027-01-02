@@ -243,8 +243,8 @@ func TestConnectOMPAndDoctor(t *testing.T) {
 	}, &stdout); err != nil {
 		t.Fatalf("setup.RunDoctor expected pass, got %v\n%s", err, stdout.String())
 	}
-	if !strings.Contains(stdout.String(), "[WARN] models.yml:") {
-		t.Fatalf("expected doctor warning on models.yml collision:\n%s", stdout.String())
+	if !strings.Contains(stdout.String(), "[WARN] omp-models.yml:") {
+		t.Fatalf("expected doctor warning on omp-models.yml collision:\n%s", stdout.String())
 	}
 
 	// 5. Doctor fails on insecure 0644 credentials.env

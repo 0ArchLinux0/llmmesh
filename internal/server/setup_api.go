@@ -256,9 +256,10 @@ func (s *Server) handleSetupState(w http.ResponseWriter, r *http.Request) {
 	}
 	defaultPort, port8480InUse, defaultPortInUse := s.suggestDefaultPort(primaryBindIP)
 
-	writeJSON(w, http.StatusOK, map[string]any{
+	authenticated := s.isRequestAuthenticated(r)
+	resp := map[string]any{
 		"setup_api_enabled":   true,
-		"authenticated":       s.isRequestAuthenticated(r),
+		"authenticated":       authenticated,
 		"initialized":         initialized,
 		"mode":                mode,
 		"bind_candidates":     candidates,
@@ -270,7 +271,11 @@ func (s *Server) handleSetupState(w http.ResponseWriter, r *http.Request) {
 		"primary_url":         primaryURL,
 		"autostart_enabled":   autostartEnabled,
 		"version":             s.cfg.Version,
-	})
+	}
+	if authenticated {
+		resp["clients"] = s.detectClientsStatus()
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleSetupCheckPort(w http.ResponseWriter, r *http.Request) {
@@ -1004,6 +1009,74 @@ func (s *Server) handleSetupPairComplete(w http.ResponseWriter, r *http.Request)
 	})
 }
 
+func (s *Server) detectClientsStatus() setup.ClientsStatus {
+	configDir, _ := s.effectiveConfigDir()
+	activeRoles := 0
+	for _, r := range s.store.ListRoles() {
+		if r.Enabled {
+			activeRoles++
+		}
+	}
+	return setup.DetectClientsStatus(setup.ClientStatusOptions{
+		ConfigDir:       configDir,
+		OMPDir:          s.cfg.OMPDir,
+		PiDir:           s.cfg.PiDir,
+		OpenCodeConfig:  s.cfg.OpenCodeConfigPath,
+		ActiveRoleCount: activeRoles,
+	})
+}
+
+func (s *Server) handleSetupClients(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, s.detectClientsStatus())
+}
+
+func (s *Server) handleSetupConnectPi(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Transport      string `json:"transport"`
+		PiDir          string `json:"pi_dir"`
+		IncludeSecrets *bool  `json:"include_secrets"`
+	}
+	if r.ContentLength > 0 {
+		if err := decodeJSONBody(w, r, &req); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	configDir, err := s.effectiveConfigDir()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	piDir := strings.TrimSpace(req.PiDir)
+	if piDir == "" {
+		piDir = s.cfg.PiDir
+	}
+	includeSecrets := true
+	if req.IncludeSecrets != nil {
+		includeSecrets = *req.IncludeSecrets
+	}
+	serverOverride := ""
+	if primary := s.currentPrimaryURL(); primary == "" {
+		if localAddr := s.currentLocalListenAddr(); localAddr != "" {
+			serverOverride = "http://" + localAddr
+		}
+	}
+	res, err := setup.ConnectPi(setup.ConnectOptions{
+		Target:         "pi",
+		Server:         serverOverride,
+		Token:          s.APIToken(),
+		ConfigDir:      configDir,
+		Transport:      req.Transport,
+		PiDir:          piDir,
+		IncludeSecrets: includeSecrets,
+	})
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (s *Server) handleSetupConnectOpenCode(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Transport      string `json:"transport"`
@@ -1106,10 +1179,12 @@ func (s *Server) handleSetupDoctor(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	report, err := setup.RunDoctorReport(r.Context(), setup.DoctorOptions{
-		Server:    serverOverride,
-		Token:     s.APIToken(),
-		ConfigDir: configDir,
-		OMPDir:    s.cfg.OMPDir,
+		Server:         serverOverride,
+		Token:          s.APIToken(),
+		ConfigDir:      configDir,
+		OMPDir:         s.cfg.OMPDir,
+		PiDir:          s.cfg.PiDir,
+		OpenCodeConfig: s.cfg.OpenCodeConfigPath,
 	})
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())

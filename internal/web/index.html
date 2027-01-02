@@ -241,6 +241,128 @@
   }
   dialog.wide { width: min(680px, 95vw); }
 
+  /* Top View Switcher */
+  .top-nav {
+    display: flex; align-items: center; gap: 4px; padding: 3px;
+    background: var(--bg-input); border: 1px solid var(--border); border-radius: 8px;
+  }
+  .nav-btn {
+    background: transparent; border: 1px solid transparent; border-radius: 6px;
+    padding: 5px 12px; font-size: 12.5px; font-weight: 600; color: var(--text-muted);
+  }
+  .nav-btn:hover { background: rgba(255,255,255,0.04); color: var(--text); border-color: transparent; }
+  .nav-btn.active { background: #182436; color: var(--sky); border-color: var(--border-hi); }
+  .view-section { display: none; }
+  .view-section.active { display: block; }
+
+  /* Client Connection Cards */
+  .client-grid {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px;
+    margin-bottom: 14px;
+  }
+  .client-card {
+    background: var(--bg-input); border: 1px solid var(--border); border-radius: 9px;
+    padding: 14px; display: flex; flex-direction: column; gap: 8px;
+  }
+  .client-card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .client-card-title { font-weight: 700; font-size: 14px; }
+  .client-card-path { font-family: var(--mono); font-size: 11.5px; color: var(--text-muted); }
+  .client-card-meta { font-size: 11.5px; color: var(--text-dim); font-family: var(--mono); min-height: 16px; }
+
+  /* Built-In Web Chat */
+  .chat-shell {
+    background: var(--bg-card); border: 1px solid var(--border); border-radius: 10px;
+    display: flex; flex-direction: column; height: calc(100vh - 150px); min-height: 500px;
+    overflow: hidden;
+  }
+  .chat-toolbar {
+    padding: 10px 14px; border-bottom: 1px solid var(--border); background: var(--bg-elev);
+    display: flex; flex-wrap: wrap; align-items: center; gap: 10px; justify-content: space-between;
+  }
+  .chat-target-wrap { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 240px; }
+  .chat-target-wrap select { flex: 1; max-width: 520px; font-family: var(--mono); font-size: 12px; }
+  .chat-params {
+    border-bottom: 1px solid var(--border); background: rgba(12,18,27,0.6);
+    padding: 6px 14px; font-size: 12px;
+  }
+  .chat-params summary { cursor: pointer; color: var(--text-muted); font-weight: 600; user-select: none; }
+  .chat-params-grid {
+    display: grid; grid-template-columns: 2fr 1fr 1fr; gap: 10px; padding: 10px 0 4px;
+  }
+  @media (max-width: 720px) {
+    .chat-params-grid { grid-template-columns: 1fr; }
+  }
+  .chat-messages {
+    flex: 1; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 12px;
+  }
+  .chat-empty {
+    margin: auto; text-align: center; color: var(--text-muted); max-width: 480px;
+    font-size: 13px; line-height: 1.55;
+  }
+  .chat-msg {
+    max-width: 86%; padding: 10px 14px; border-radius: 10px;
+    border: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px;
+  }
+  .chat-msg.user {
+    align-self: flex-end; background: rgba(56, 189, 248, 0.12); border-color: rgba(56, 189, 248, 0.35);
+  }
+  .chat-msg.assistant {
+    align-self: flex-start; background: var(--bg-input); border-color: var(--border-hi);
+  }
+  .chat-msg.error {
+    align-self: flex-start; background: var(--rose-bg); border-color: rgba(244,63,94,0.45); color: #fecdd3;
+  }
+  .chat-msg-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    font-size: 11px; color: var(--text-muted); font-family: var(--mono);
+  }
+  .chat-msg-body { font-size: 13.5px; line-height: 1.55; word-break: break-word; }
+  .chat-msg-body p { margin: 0 0 8px; }
+  .chat-msg-body p:last-child { margin-bottom: 0; }
+  .chat-msg-body code.inline {
+    font-family: var(--mono); font-size: 12px; padding: 1px 5px; border-radius: 4px;
+    background: rgba(255,255,255,0.07); border: 1px solid var(--border);
+  }
+  .chat-code {
+    margin: 8px 0; background: #070b10; border: 1px solid var(--border); border-radius: 7px; overflow: hidden;
+  }
+  .chat-code-head {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 4px 10px; background: var(--bg-elev); border-bottom: 1px solid var(--border);
+    font-family: var(--mono); font-size: 11px; color: var(--text-muted);
+  }
+  .chat-code pre {
+    margin: 0; padding: 10px 12px; overflow-x: auto; font-family: var(--mono); font-size: 12px; line-height: 1.45;
+  }
+  .chat-think {
+    background: rgba(167,139,250,0.06); border: 1px solid rgba(167,139,250,0.28);
+    border-radius: 6px; padding: 6px 10px; font-size: 12px; color: var(--text-muted);
+  }
+  .chat-think summary { cursor: pointer; font-weight: 600; color: var(--violet); }
+  .chat-think pre {
+    margin: 6px 0 0; white-space: pre-wrap; font-family: var(--mono); font-size: 11.5px; color: #cbd5e1;
+  }
+  .chat-attachments {
+    display: flex; flex-wrap: wrap; gap: 6px; padding: 6px 14px 0;
+  }
+  .chat-attach-chip {
+    display: inline-flex; align-items: center; gap: 6px; padding: 3px 6px 3px 3px;
+    border-radius: 6px; background: var(--bg-input); border: 1px solid var(--border-hi);
+    font-size: 11.5px; font-family: var(--mono);
+  }
+  .chat-attach-chip img { width: 26px; height: 26px; object-fit: cover; border-radius: 4px; }
+  .chat-msg-imgs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+  .chat-msg-imgs img { max-width: 180px; max-height: 120px; border-radius: 6px; border: 1px solid var(--border); }
+  .chat-composer {
+    padding: 10px 14px; border-top: 1px solid var(--border); background: var(--bg-elev);
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .chat-composer-row { display: flex; gap: 8px; align-items: flex-end; }
+  .chat-composer textarea {
+    flex: 1; resize: vertical; min-height: 46px; max-height: 160px; line-height: 1.45;
+  }
+  .chat-note { font-size: 11px; color: var(--text-dim); font-family: var(--mono); }
+
   /* Toast */
   #toast {
     position: fixed; right: 18px; bottom: 18px; z-index: 99;
@@ -266,6 +388,11 @@
       <div class="sub" id="hdr-sub">Zero-Proxy Control Plane · Offline UI</div>
     </div>
   </div>
+  <nav class="top-nav" id="top-nav" aria-label="Primary Views">
+    <button type="button" class="nav-btn active" data-view="cluster">Cluster</button>
+    <button type="button" class="nav-btn" data-view="chat" id="nav-btn-chat" style="display:none;">Web Chat</button>
+    <button type="button" class="nav-btn" data-view="setup" id="nav-btn-setup" style="display:none;">Setup &amp; Apps</button>
+  </nav>
   <div class="toolbar">
     <label class="field-inline" title="Simulate endpoint resolution from any host in your cluster">
       Caller:
@@ -307,6 +434,7 @@
     <button type="button" class="sm" id="btn-banner-token">Enter Token Manually</button>
   </section>
 
+  <div id="view-cluster" class="view-section active">
   <section class="kpi-grid">
     <div class="kpi">
       <div class="label">Nodes Online</div>
@@ -411,31 +539,6 @@
         <pre class="code" id="preview-json">Loading...</pre>
       </div>
     </div>
-    <div class="card" style="margin-top:16px;display:none;" id="setup-apps-panel">
-      <div class="card-top">
-        <div>
-          <div class="card-title">Setup &amp; Apps</div>
-          <div class="card-sub">One-click local desktop actions — zero terminal commands required</div>
-        </div>
-        <label class="field-inline" style="cursor:pointer;">
-          <input id="chk-autostart" type="checkbox" style="width:auto;">
-          Launch at Login
-        </label>
-      </div>
-      <div class="setup-actions">
-        <button id="btn-setup-pair" class="primary">+ Pair Device</button>
-        <button id="btn-setup-invite">Copy Invite Code</button>
-        <button id="btn-setup-scan">Scan Local Models</button>
-        <button id="btn-setup-omp">Connect OMP Automatically</button>
-        <button id="btn-setup-opencode">Connect OpenCode Automatically</button>
-        <button id="btn-setup-doctor">Run Doctor</button>
-      </div>
-      <label class="field-inline" style="cursor:pointer;margin-top:4px;font-size:12px;">
-        <input id="chk-opencode-secrets" type="checkbox" checked style="width:auto;">
-        Embed local worker API keys in OpenCode config (mode 0600)
-      </label>
-      <div id="setup-apps-output" style="display:grid;gap:6px;"></div>
-    </div>
     <div class="card" style="margin-top:16px;" id="connect-join-panel">
       <div class="card-top">
         <div>
@@ -444,6 +547,113 @@
         </div>
       </div>
       <div style="display:grid;gap:8px;" id="connect-join-commands"></div>
+    </div>
+  </section>
+  </div><!-- /#view-cluster -->
+
+  <!-- BUILT-IN OFFLINE WEB CHAT VIEW (Desktop Loopback Only) -->
+  <section id="view-chat" class="view-section" aria-label="Built-In Web Chat">
+    <div class="chat-shell">
+      <div class="chat-toolbar">
+        <div class="chat-target-wrap">
+          <label for="chat-target" style="font-size:12px;color:var(--text-muted);font-weight:600;white-space:nowrap;">Target:</label>
+          <select id="chat-target"></select>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span class="badge b-hop0" id="chat-target-badge">Loopback Chat</span>
+          <button type="button" class="sm" id="btn-chat-clear">Clear</button>
+        </div>
+      </div>
+      <details class="chat-params" id="chat-params">
+        <summary>System Prompt &amp; Sampling Parameters</summary>
+        <div class="chat-params-grid">
+          <div class="form-row">
+            <label for="chat-system">System Prompt</label>
+            <textarea id="chat-system" rows="2" placeholder="Optional system prompt..."></textarea>
+          </div>
+          <div class="form-row">
+            <label for="chat-temp">Temperature</label>
+            <input id="chat-temp" type="number" step="0.05" min="0" max="2" value="0.7">
+          </div>
+          <div class="form-row">
+            <label for="chat-max-tokens">Max Tokens</label>
+            <input id="chat-max-tokens" type="number" step="64" min="1" max="131072" value="2048">
+          </div>
+        </div>
+      </details>
+      <div id="chat-messages" class="chat-messages">
+        <div class="chat-empty">
+          Select any active cluster Role or Node above and start chatting directly via the loopback desktop session.<br>
+          External clients (OMP, Pi, OpenCode, SDK) remain 100% zero-proxy direct.
+        </div>
+      </div>
+      <div id="chat-attachments" class="chat-attachments" style="display:none;"></div>
+      <div class="chat-composer">
+        <div class="chat-composer-row">
+          <input type="file" id="chat-file" accept="image/*" multiple style="display:none;">
+          <button type="button" id="btn-chat-attach" title="Attach image for vision models">Attach Image</button>
+          <textarea id="chat-input" rows="2" placeholder="Message the selected model... (Enter to send, Shift+Enter for newline)"></textarea>
+          <button type="button" id="btn-chat-send" class="primary">Send</button>
+          <button type="button" id="btn-chat-stop" class="danger" style="display:none;">Stop</button>
+        </div>
+        <div class="chat-note">Built-in loopback-only Web Chat · worker Bearer keys stay strictly server-side · external clients stay 100% zero-proxy direct.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ZERO-TERMINAL SETUP & APPS HUB -->
+  <section id="view-setup" class="view-section" aria-label="Setup and Connected Apps">
+    <div class="card">
+      <div class="card-top">
+        <div>
+          <div class="card-title">Connected Clients &amp; Setup Hub</div>
+          <div class="card-sub">Zero-terminal one-click integration — each client writes strictly to its own config directory</div>
+        </div>
+        <label class="field-inline" style="cursor:pointer;">
+          <input id="chk-autostart" type="checkbox" style="width:auto;">
+          Launch at Login
+        </label>
+      </div>
+      <div class="client-grid" style="margin-top:6px;">
+        <div class="client-card">
+          <div class="client-card-head">
+            <span class="client-card-title">OMP</span>
+            <span class="badge b-disabled" id="badge-client-omp">Not Connected</span>
+          </div>
+          <div class="client-card-path">~/.omp/agent</div>
+          <div class="client-card-meta" id="meta-client-omp">Standalone omp-extension.json</div>
+          <button type="button" class="primary" id="btn-setup-omp" style="margin-top:auto;">Connect OMP</button>
+        </div>
+        <div class="client-card">
+          <div class="client-card-head">
+            <span class="client-card-title">Pi</span>
+            <span class="badge b-disabled" id="badge-client-pi">Not Connected</span>
+          </div>
+          <div class="client-card-path">~/.pi/agent</div>
+          <div class="client-card-meta" id="meta-client-pi">Standalone pi-extension.json</div>
+          <button type="button" class="primary" id="btn-setup-pi" style="margin-top:auto;">Connect Pi</button>
+        </div>
+        <div class="client-card">
+          <div class="client-card-head">
+            <span class="client-card-title">OpenCode</span>
+            <span class="badge b-disabled" id="badge-client-opencode">Not Connected</span>
+          </div>
+          <div class="client-card-path">~/.config/opencode</div>
+          <label class="field-inline" style="cursor:pointer;font-size:11.5px;">
+            <input id="chk-opencode-secrets" type="checkbox" checked style="width:auto;">
+            Embed local worker API keys (0600)
+          </label>
+          <div class="client-card-meta" id="meta-client-opencode">Non-destructive opencode.json merge</div>
+          <button type="button" class="primary" id="btn-setup-opencode" style="margin-top:auto;">Connect OpenCode</button>
+        </div>
+      </div>
+      <div class="setup-actions" style="border-top:1px solid var(--border);padding-top:12px;">
+        <button id="btn-setup-pair" class="primary">+ Pair Device</button>
+        <button id="btn-setup-invite">Copy Invite Code</button>
+        <button id="btn-setup-scan">Scan Local Models</button>
+        <button id="btn-setup-doctor">Run Doctor</button>
+      </div>
+      <div id="setup-apps-output" style="display:grid;gap:6px;margin-top:8px;"></div>
     </div>
   </section>
 </main>
@@ -810,6 +1020,12 @@
     bootstrapError: '',
     pairTimer: null,
     peerPairTimer: null,
+    activeView: 'cluster',
+    clients: null,
+    chatHistory: [],
+    chatAttachments: [],
+    chatAbort: null,
+    chatStreaming: false,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -947,6 +1163,7 @@
       renderTopology();
       renderNodes();
       renderRoles();
+      renderChatTargets();
       if ($('panel-exports').classList.contains('active')) {
         await refreshExports();
       }
@@ -1147,6 +1364,8 @@
       { label: 'Join Follower', cmd: `llmmesh join "$LLMMESH_INVITE" --mode follower --install-service` },
       { label: 'Join Worker', cmd: `llmmesh join "$LLMMESH_INVITE" --mode worker` },
       { label: 'Connect OMP', cmd: `llmmesh connect omp --server ${origin}${trFlag}` },
+      { label: 'Connect Pi', cmd: `llmmesh connect pi --server ${origin}${trFlag}` },
+      { label: 'Connect OpenCode', cmd: `llmmesh connect opencode --server ${origin}${trFlag} --include-secrets` },
       { label: 'Connect Env (fish)', cmd: `llmmesh connect env --server ${origin} --shell fish` },
       { label: 'Doctor', cmd: `llmmesh doctor --server ${origin}` },
     ];
@@ -1431,15 +1650,64 @@
     return 'Session expired or opened without a bootstrap URL — click "Open Dashboard" from the system tray or open the #bootstrap=... URL printed by llmmesh-desktop.';
   }
 
+  function switchView(view) {
+    if (view === 'chat' && !($('nav-btn-chat').style.display !== 'none')) view = 'cluster';
+    if (view === 'setup' && !($('nav-btn-setup').style.display !== 'none')) view = 'cluster';
+    state.activeView = view;
+    document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.view === view));
+    document.querySelectorAll('.view-section').forEach(s => s.classList.toggle('active', s.id === 'view-' + view));
+    if (view === 'chat') {
+      renderChatTargets();
+    } else if (view === 'setup') {
+      refreshClientsStatus();
+    }
+  }
+
+  document.querySelectorAll('.nav-btn').forEach(btn => {
+    btn.addEventListener('click', () => switchView(btn.dataset.view));
+  });
+
+  function renderClientBadges(clients) {
+    if (!clients) return;
+    const apply = (id, info, fallback) => {
+      const badge = $('badge-client-' + id);
+      const meta = $('meta-client-' + id);
+      if (!badge || !meta) return;
+      if (info && info.connected) {
+        badge.className = 'badge b-online';
+        badge.textContent = 'Connected';
+        const cnt = info.models_count ? `${info.models_count} model(s)` : 'configured';
+        meta.textContent = `${cnt} · ${info.config_path || fallback}`;
+      } else {
+        badge.className = 'badge b-disabled';
+        badge.textContent = (info && info.detected) ? 'Not Connected' : 'Not Detected';
+        meta.textContent = (info && info.config_path) ? info.config_path : fallback;
+      }
+    };
+    apply('omp', clients.omp, 'Standalone omp-extension.json');
+    apply('pi', clients.pi, 'Standalone pi-extension.json');
+    apply('opencode', clients.opencode, 'Non-destructive opencode.json merge');
+  }
+
+  async function refreshClientsStatus() {
+    if (!state.setup || !state.setup.setup_api_enabled || !state.setup.authenticated || !getToken()) return;
+    try {
+      const data = await api('/api/v1/setup/clients', { noAuthModal: true });
+      state.clients = data;
+      renderClientBadges(data);
+    } catch (_) {}
+  }
+
   function updateSetupUI() {
     const s = state.setup;
     const enabled = !!(s && s.setup_api_enabled);
     $('btn-setup-wizard').style.display = enabled ? '' : 'none';
-    $('setup-apps-panel').style.display = enabled ? '' : 'none';
+    $('nav-btn-setup').style.display = enabled ? '' : 'none';
     $('connect-join-panel').style.display = enabled ? 'none' : '';
     if (enabled) {
       $('chk-autostart').checked = !!s.autostart_enabled;
       const authed = !!(s.authenticated && getToken());
+      $('nav-btn-chat').style.display = authed ? '' : 'none';
       const msg = localAuthMessage();
       $('local-auth-banner-detail').textContent = msg;
       $('local-auth-banner').style.display = authed ? 'none' : 'flex';
@@ -1448,15 +1716,23 @@
       $('btn-token').style.display = authed ? 'none' : '';
       const isPrimaryReady = !!(authed && s.initialized && s.mode !== 'follower');
       $('btn-pair-device').style.display = isPrimaryReady ? '' : 'none';
+      if (s.clients) {
+        state.clients = s.clients;
+        renderClientBadges(s.clients);
+      }
+      if (!authed && state.activeView === 'chat') switchView('cluster');
       if (!s.initialized && !state.wizardAutoOpened) {
         state.wizardAutoOpened = true;
         openWizard();
       }
     } else {
+      $('nav-btn-chat').style.display = 'none';
+      $('nav-btn-setup').style.display = 'none';
       $('local-auth-banner').style.display = 'none';
       $('wiz-auth-banner').style.display = 'none';
       $('btn-pair-device').style.display = 'none';
       $('btn-token').style.display = '';
+      if (state.activeView !== 'cluster') switchView('cluster');
     }
   }
 
@@ -2055,6 +2331,30 @@
       ];
       $('setup-apps-output').innerHTML = rows.join('');
       toast('OpenCode providers connected');
+      await refreshClientsStatus();
+    } catch (e) {
+      toast(e.message, 'err');
+    }
+  });
+
+  $('btn-setup-pi').addEventListener('click', async () => {
+    try {
+      const res = await api('/api/v1/setup/connect/pi', {
+        method: 'POST',
+        noAuthModal: true,
+        body: JSON.stringify({
+          transport: $('transport-mode').value || 'tailscale',
+          include_secrets: true,
+        }),
+      });
+      const rows = [
+        `<div class="doc-row"><span class="badge b-online">OK</span><span>Pi Config: ${esc(res.config_path)} (0600, isolated from OMP)</span></div>`,
+        `<div class="doc-row"><span class="badge b-online">OK</span><span>Pi Extension: ${esc(res.installed_path)}</span></div>`,
+        ...(res.warnings || []).map(w => `<div class="doc-row"><span class="badge b-degraded">WARN</span><span>${esc(w)}</span></div>`),
+      ];
+      $('setup-apps-output').innerHTML = rows.join('');
+      toast('Pi extension connected');
+      await refreshClientsStatus();
     } catch (e) {
       toast(e.message, 'err');
     }
@@ -2136,6 +2436,7 @@
       ];
       $('setup-apps-output').innerHTML = rows.join('');
       toast('OMP extension connected');
+      await refreshClientsStatus();
     } catch (e) {
       toast(e.message, 'err');
     }
@@ -2166,6 +2467,435 @@
       $('chk-autostart').checked = !$('chk-autostart').checked;
       toast(e.message, 'err');
     }
+  });
+
+  // =========================================================================
+  // Built-In Offline Web Chat (strictly XSS-safe DOM renderer; loopback SSE)
+  // =========================================================================
+  function appendInlineMarkdown(parent, text) {
+    // Handles inline `code` and **bold** strictly via text nodes + createElement.
+    const re = /(`[^`\n]+`|\*\*[^*\n]+\*\*)/g;
+    let last = 0;
+    let m;
+    while ((m = re.exec(text)) !== null) {
+      if (m.index > last) {
+        parent.appendChild(document.createTextNode(text.slice(last, m.index)));
+      }
+      const tok = m[0];
+      if (tok.startsWith('`') && tok.endsWith('`')) {
+        const code = document.createElement('code');
+        code.className = 'inline';
+        code.textContent = tok.slice(1, -1);
+        parent.appendChild(code);
+      } else if (tok.startsWith('**') && tok.endsWith('**')) {
+        const strong = document.createElement('strong');
+        strong.textContent = tok.slice(2, -2);
+        parent.appendChild(strong);
+      } else {
+        parent.appendChild(document.createTextNode(tok));
+      }
+      last = m.index + tok.length;
+    }
+    if (last < text.length) {
+      parent.appendChild(document.createTextNode(text.slice(last)));
+    }
+  }
+
+  function appendPlainParagraphs(container, text) {
+    const blocks = text.split(/\n{2,}/);
+    for (const blk of blocks) {
+      if (!blk) continue;
+      const p = document.createElement('p');
+      const lines = blk.split('\n');
+      lines.forEach((line, idx) => {
+        if (idx > 0) p.appendChild(document.createElement('br'));
+        appendInlineMarkdown(p, line);
+      });
+      container.appendChild(p);
+    }
+  }
+
+  function renderSafeMarkdown(container, rawText) {
+    container.textContent = '';
+    const text = String(rawText ?? '');
+    if (!text) return;
+    const fenceRe = /```([A-Za-z0-9_+-]*)\n?([\s\S]*?)(?:```|$)/g;
+    let last = 0;
+    let m;
+    while ((m = fenceRe.exec(text)) !== null) {
+      if (m.index > last) {
+        appendPlainParagraphs(container, text.slice(last, m.index));
+      }
+      const lang = (m[1] || 'text').trim() || 'text';
+      const codeText = m[2] || '';
+      const box = document.createElement('div');
+      box.className = 'chat-code';
+      const head = document.createElement('div');
+      head.className = 'chat-code-head';
+      const langSpan = document.createElement('span');
+      langSpan.textContent = lang;
+      const copyBtn = document.createElement('button');
+      copyBtn.type = 'button';
+      copyBtn.className = 'sm';
+      copyBtn.textContent = 'Copy';
+      copyBtn.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(codeText);
+          toast('Code copied');
+        } catch (_) {}
+      });
+      head.appendChild(langSpan);
+      head.appendChild(copyBtn);
+      const pre = document.createElement('pre');
+      const code = document.createElement('code');
+      code.textContent = codeText;
+      pre.appendChild(code);
+      box.appendChild(head);
+      box.appendChild(pre);
+      container.appendChild(box);
+      last = m.index + m[0].length;
+    }
+    if (last < text.length) {
+      appendPlainParagraphs(container, text.slice(last));
+    }
+  }
+
+  function renderChatTargets() {
+    const sel = $('chat-target');
+    if (!sel) return;
+    const prev = sel.value;
+    sel.textContent = '';
+
+    const rolesGroup = document.createElement('optgroup');
+    rolesGroup.label = 'Roles';
+    let firstOnlineVal = '';
+    for (const item of state.roles) {
+      const r = item.role || {};
+      const online = item.status === 'online';
+      const dot = online ? '● ' : '○ ';
+      const ctx = (item.capabilities && item.capabilities.context_window)
+        ? ` · ${Math.round(item.capabilities.context_window / 1024)}k`
+        : '';
+      const opt = document.createElement('option');
+      opt.value = `role:${r.id}`;
+      opt.textContent = `${dot}${r.id} — ${item.primary_model || '(auto)'}${ctx}`;
+      if (online && !firstOnlineVal) firstOnlineVal = opt.value;
+      rolesGroup.appendChild(opt);
+    }
+    if (rolesGroup.children.length > 0) sel.appendChild(rolesGroup);
+
+    const nodesGroup = document.createElement('optgroup');
+    nodesGroup.label = 'Nodes';
+    for (const item of state.nodes) {
+      const n = item.node || {};
+      const snap = item.snapshot || {};
+      const online = !!snap.online;
+      const dot = online ? '● ' : '○ ';
+      const model = snap.active_model || (snap.models && snap.models[0] && snap.models[0].id) || '(no model)';
+      const ctx = snap.detected_ctx ? ` · ${Math.round(snap.detected_ctx / 1024)}k` : '';
+      const opt = document.createElement('option');
+      opt.value = `node:${n.id}`;
+      opt.textContent = `${dot}${n.id} — ${model}${ctx}`;
+      if (online && !firstOnlineVal) firstOnlineVal = opt.value;
+      nodesGroup.appendChild(opt);
+    }
+    if (nodesGroup.children.length > 0) sel.appendChild(nodesGroup);
+
+    const hasPrev = prev && Array.from(sel.options).some(o => o.value === prev);
+    if (hasPrev) {
+      sel.value = prev;
+    } else if (firstOnlineVal) {
+      sel.value = firstOnlineVal;
+    } else if (sel.options.length > 0) {
+      sel.selectedIndex = 0;
+    }
+  }
+
+  function renderChatAttachments() {
+    const box = $('chat-attachments');
+    box.textContent = '';
+    if (state.chatAttachments.length === 0) {
+      box.style.display = 'none';
+      return;
+    }
+    box.style.display = 'flex';
+    state.chatAttachments.forEach((att, idx) => {
+      const chip = document.createElement('div');
+      chip.className = 'chat-attach-chip';
+      const img = document.createElement('img');
+      img.src = att.dataUrl;
+      img.alt = att.name;
+      const nameSpan = document.createElement('span');
+      nameSpan.textContent = att.name;
+      const rm = document.createElement('button');
+      rm.type = 'button';
+      rm.className = 'sm';
+      rm.textContent = '×';
+      rm.addEventListener('click', () => {
+        state.chatAttachments.splice(idx, 1);
+        renderChatAttachments();
+      });
+      chip.appendChild(img);
+      chip.appendChild(nameSpan);
+      chip.appendChild(rm);
+      box.appendChild(chip);
+    });
+  }
+
+  function appendChatBubble(role, titleText) {
+    const stream = $('chat-messages');
+    const empty = stream.querySelector('.chat-empty');
+    if (empty) empty.remove();
+
+    const msg = document.createElement('div');
+    msg.className = 'chat-msg ' + role;
+    const head = document.createElement('div');
+    head.className = 'chat-msg-head';
+    const who = document.createElement('strong');
+    who.textContent = titleText;
+    const meta = document.createElement('span');
+    meta.className = 'chat-msg-meta';
+    head.appendChild(who);
+    head.appendChild(meta);
+
+    const thinkWrap = document.createElement('details');
+    thinkWrap.className = 'chat-think';
+    thinkWrap.style.display = 'none';
+    const thinkSum = document.createElement('summary');
+    thinkSum.textContent = 'Reasoning / Thinking';
+    const thinkPre = document.createElement('pre');
+    thinkWrap.appendChild(thinkSum);
+    thinkWrap.appendChild(thinkPre);
+
+    const body = document.createElement('div');
+    body.className = 'chat-msg-body';
+
+    msg.appendChild(head);
+    msg.appendChild(thinkWrap);
+    msg.appendChild(body);
+    stream.appendChild(msg);
+    stream.scrollTop = stream.scrollHeight;
+    return { msg, meta, thinkWrap, thinkPre, body };
+  }
+
+  function setChatBusy(busy) {
+    state.chatStreaming = busy;
+    $('btn-chat-send').disabled = busy;
+    $('btn-chat-stop').style.display = busy ? '' : 'none';
+  }
+
+  async function sendChatMessage() {
+    if (state.chatStreaming) return;
+    const targetVal = $('chat-target').value;
+    if (!targetVal || !targetVal.includes(':')) {
+      toast('Select a Role or Node first', 'err');
+      return;
+    }
+    const text = $('chat-input').value.trim();
+    const attachments = state.chatAttachments.slice();
+    if (!text && attachments.length === 0) return;
+
+    const sepIdx = targetVal.indexOf(':');
+    const targetType = targetVal.slice(0, sepIdx);
+    const targetId = targetVal.slice(sepIdx + 1);
+
+    let apiContent;
+    if (attachments.length > 0) {
+      apiContent = [];
+      if (text) apiContent.push({ type: 'text', text });
+      for (const att of attachments) {
+        apiContent.push({ type: 'image_url', image_url: { url: att.dataUrl } });
+      }
+    } else {
+      apiContent = text;
+    }
+
+    const userBubble = appendChatBubble('user', 'You');
+    renderSafeMarkdown(userBubble.body, text);
+    if (attachments.length > 0) {
+      const imgs = document.createElement('div');
+      imgs.className = 'chat-msg-imgs';
+      for (const att of attachments) {
+        const im = document.createElement('img');
+        im.src = att.dataUrl;
+        im.alt = att.name;
+        imgs.appendChild(im);
+      }
+      userBubble.body.appendChild(imgs);
+    }
+
+    state.chatHistory.push({ role: 'user', content: apiContent });
+    $('chat-input').value = '';
+    state.chatAttachments = [];
+    renderChatAttachments();
+
+    const messages = [];
+    const sysPrompt = $('chat-system').value.trim();
+    if (sysPrompt) messages.push({ role: 'system', content: sysPrompt });
+    for (const m of state.chatHistory) messages.push(m);
+
+    const payload = {
+      target_type: targetType,
+      target_id: targetId,
+      messages,
+      stream: true,
+    };
+    const tempVal = parseFloat($('chat-temp').value);
+    if (Number.isFinite(tempVal)) payload.temperature = tempVal;
+    const maxTokVal = parseInt($('chat-max-tokens').value, 10);
+    if (Number.isFinite(maxTokVal) && maxTokVal > 0) payload.max_tokens = maxTokVal;
+
+    const assistantBubble = appendChatBubble('assistant', targetId);
+    assistantBubble.meta.textContent = 'connecting...';
+
+    const abortCtrl = new AbortController();
+    state.chatAbort = abortCtrl;
+    setChatBusy(true);
+
+    const t0 = performance.now();
+    let ttftMs = null;
+    let assistantText = '';
+    let reasoningText = '';
+    const streamEl = $('chat-messages');
+
+    try {
+      const headers = {
+        'Content-Type': 'application/json',
+        'Accept': 'text/event-stream',
+      };
+      const tok = getToken();
+      if (tok) headers['Authorization'] = 'Bearer ' + tok;
+
+      const resp = await fetch('/api/v1/setup/chat/completions', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+        signal: abortCtrl.signal,
+      });
+
+      const hopHdr = resp.headers.get('X-LLMMesh-Target-Hop') || '';
+      const modelHdr = resp.headers.get('X-LLMMesh-Target-Model') || '';
+      if (hopHdr) $('chat-target-badge').textContent = `${hopHdr} · ${modelHdr || targetId}`;
+
+      if (!resp.ok) {
+        const errText = await resp.text();
+        let errMsg = errText || resp.statusText;
+        try {
+          const j = JSON.parse(errText);
+          if (j.error) errMsg = j.error;
+        } catch (_) {}
+        assistantBubble.msg.className = 'chat-msg error';
+        assistantBubble.body.textContent = errMsg;
+        assistantBubble.meta.textContent = `HTTP ${resp.status}`;
+        state.chatHistory.pop();
+        return;
+      }
+
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = '';
+      let done = false;
+
+      while (!done) {
+        const { value, done: streamDone } = await reader.read();
+        if (streamDone) break;
+        buf += decoder.decode(value, { stream: true });
+        let nlIdx;
+        while ((nlIdx = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, nlIdx).trim();
+          buf = buf.slice(nlIdx + 1);
+          if (!line.startsWith('data:')) continue;
+          const dataStr = line.slice(5).trim();
+          if (dataStr === '[DONE]') { done = true; break; }
+          let chunk;
+          try { chunk = JSON.parse(dataStr); } catch (_) { continue; }
+          const choice = chunk && chunk.choices && chunk.choices[0];
+          const delta = choice && choice.delta;
+          if (!delta) continue;
+          const rPart = delta.reasoning_content || delta.reasoning || '';
+          if (rPart) {
+            if (ttftMs === null) ttftMs = Math.round(performance.now() - t0);
+            reasoningText += rPart;
+            assistantBubble.thinkWrap.style.display = 'block';
+            assistantBubble.thinkPre.textContent = reasoningText;
+          }
+          if (delta.content) {
+            if (ttftMs === null) ttftMs = Math.round(performance.now() - t0);
+            assistantText += delta.content;
+            renderSafeMarkdown(assistantBubble.body, assistantText);
+          }
+          const elapsed = ((performance.now() - t0) / 1000).toFixed(1);
+          assistantBubble.meta.textContent = ttftMs !== null
+            ? `TTFT ${ttftMs}ms · ${elapsed}s`
+            : `${elapsed}s`;
+          streamEl.scrollTop = streamEl.scrollHeight;
+        }
+      }
+
+      const finalElapsed = ((performance.now() - t0) / 1000).toFixed(1);
+      assistantBubble.meta.textContent = ttftMs !== null
+        ? `TTFT ${ttftMs}ms · ${finalElapsed}s`
+        : `${finalElapsed}s`;
+
+      if (assistantText) {
+        state.chatHistory.push({ role: 'assistant', content: assistantText });
+      }
+    } catch (err) {
+      if (err && err.name === 'AbortError') {
+        const elapsed = ((performance.now() - t0) / 1000).toFixed(1);
+        assistantBubble.meta.textContent = `stopped · ${elapsed}s`;
+        if (assistantText) {
+          state.chatHistory.push({ role: 'assistant', content: assistantText });
+        }
+      } else {
+        assistantBubble.msg.className = 'chat-msg error';
+        assistantBubble.body.textContent = (err && err.message) ? err.message : String(err);
+        assistantBubble.meta.textContent = 'error';
+        state.chatHistory.pop();
+      }
+    } finally {
+      state.chatAbort = null;
+      setChatBusy(false);
+    }
+  }
+
+  $('btn-chat-send').addEventListener('click', sendChatMessage);
+  $('btn-chat-stop').addEventListener('click', () => {
+    if (state.chatAbort) state.chatAbort.abort();
+  });
+  $('btn-chat-clear').addEventListener('click', () => {
+    if (state.chatAbort) state.chatAbort.abort();
+    state.chatHistory = [];
+    state.chatAttachments = [];
+    renderChatAttachments();
+    const stream = $('chat-messages');
+    stream.textContent = '';
+    const empty = document.createElement('div');
+    empty.className = 'chat-empty';
+    empty.textContent = 'Conversation cleared. Select a Role or Node and send a message.';
+    stream.appendChild(empty);
+  });
+  $('chat-input').addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter' && !ev.shiftKey) {
+      ev.preventDefault();
+      sendChatMessage();
+    }
+  });
+  $('btn-chat-attach').addEventListener('click', () => $('chat-file').click());
+  $('chat-file').addEventListener('change', () => {
+    const files = Array.from($('chat-file').files || []);
+    for (const f of files) {
+      if (!f.type.startsWith('image/')) continue;
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          state.chatAttachments.push({ name: f.name, dataUrl: reader.result });
+          renderChatAttachments();
+        }
+      };
+      reader.readAsDataURL(f);
+    }
+    $('chat-file').value = '';
   });
 
   (async () => {
