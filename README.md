@@ -55,8 +55,9 @@ llmmesh init --install-service
 LLMMESH_INVITE="llmmesh_inv1_..." llmmesh join --mode follower --install-service
 LLMMESH_INVITE="llmmesh_inv1_..." llmmesh join --mode worker
 
-# 3. Connect Oh My Pi or OpenCode (non-destructive merge, zero-proxy direct endpoints) & verify cluster health
+# 3. Connect Oh My Pi, Pi, or OpenCode independently (non-destructive, zero-proxy direct endpoints) & verify cluster health
 llmmesh connect omp
+llmmesh connect pi --include-secrets
 llmmesh connect opencode --include-secrets
 llmmesh doctor
 ```
@@ -75,9 +76,15 @@ On the Primary Hub GUI, click **`+ Pair Device`** to display a 120-second one-ti
 
 > Preview service files without writing to disk or calling `systemctl`/`launchctl` by adding `--dry-run`.
 
-### Desktop Tray App (`llmmesh-desktop`, v0.3.0 preview)
+### Desktop Tray App (`llmmesh-desktop`, v0.5.0)
 
-An optional native Menu Bar (macOS) / System Tray (Linux, pure-Go D-Bus StatusNotifierItem) app lives in the separate [`desktop/`](desktop/) module so the root CLI module keeps strictly one dependency (`gopkg.in/yaml.v3`). It runs the control plane in-process with loopback-only setup APIs, single-use `#bootstrap=<nonce>` auto-auth, a First-Run Onboarding Wizard (Primary Hub or Worker/Follower Join, including inline API key prompts for HTTP 401 local LLMs), one-click OMP connection, Doctor diagnostics, and Launch-at-Login toggling.
+An optional native Menu Bar (macOS) / System Tray (Linux, pure-Go D-Bus StatusNotifierItem) app lives in the separate [`desktop/`](desktop/) module so the root CLI module keeps strictly one dependency (`gopkg.in/yaml.v3`). It runs the control plane in-process with loopback-only setup APIs, single-use `#bootstrap=<nonce>` auto-auth, a First-Run Onboarding Wizard (Primary Hub or Worker/Follower Join, including inline API key prompts for HTTP 401 local LLMs), a zero-terminal **Setup & Apps** connection hub (independent **OMP**, **Pi**, and **OpenCode** cards with live connection badges), **Doctor** diagnostics, **Launch at Login** (`--no-browser` quiet mode), and a built-in **offline Web Chat** tab.
+
+#### Built-In Offline Web Chat UI (Loopback-Only)
+
+- Aggregates all active cluster **Roles** and **Nodes** into a single streaming chat tab with multi-turn bubbles, XSS-safe offline Markdown/code blocks, collapsible `reasoning_content`, TTFT/elapsed badges, `Stop` cancellation, collapsible system prompt / temperature / max tokens, and image attachment (`image_url` data URIs for vision models).
+- Backed by `POST /api/v1/setup/chat/completions`, strictly locked behind the 4-layer local desktop security boundary (`EnableLocalSetupAPI`, loopback `127.0.0.1`/`::1` only, anti-CSRF `Sec-Fetch-Site`/`Origin`, constant-time Bearer auth, `Cache-Control: no-store`). Worker Bearer API keys are resolved server-side and never exposed to browser JS.
+- **External clients (`omp`, `pi`, `opencode`, Python SDK, `curl`) remain 100% zero-proxy direct** to worker nodes.
 
 ```bash
 make build-desktop
@@ -254,8 +261,8 @@ Instead of running a background sync daemon, install [`integrations/omp-extensio
 | `llmmesh invite` | Print compact `llmmesh_inv1_...` invite token and copy-ready Follower/Worker join commands | `--config-dir`, `--primary`, `--token`, `--env-safe` |
 | `llmmesh join [invite]` | Onboard as read-only Follower or register a local Worker node on Primary | `--mode (follower\|worker)`, `--invite-file`, `--primary`, `--token`, `--bind`, `--port`, `--worker-port`, `--node-id`, `--role`, `--backend`, `--api-key-env`, `--worker-api-key`, `--install-service`, `--dry-run` |
 | `llmmesh pair <primary_url> <pin>` | Pair using a 6-digit one-time PIN with GUI Approve/Deny on Primary | `--mode (client\|worker\|follower)`, `--device-name`, `--worker-port`, `--node-id`, `--role`, `--bind`, `--port`, `--install-service` |
-| `llmmesh connect <target>` | Install OMP/OpenCode integrations or emit `env`/`python`/`curl` zero-proxy snippets | `omp\|opencode\|env\|python\|curl`, `--server`, `--token`, `--config-dir`, `--transport`, `--shell`, `--omp-dir`, `--opencode-config`, `--include-secrets`, `--dry-run` |
-| `llmmesh doctor` | Verify `0600` credentials, server reachability/auth, node contexts, and OMP extension health | `--server`, `--token`, `--config-dir`, `--omp-dir` |
+| `llmmesh connect <target>` | Install OMP/Pi/OpenCode integrations independently or emit `env`/`python`/`curl` zero-proxy snippets | `omp\|pi\|opencode\|env\|python\|curl`, `--server`, `--token`, `--config-dir`, `--transport`, `--shell`, `--omp-dir`, `--pi-dir`, `--opencode-config`, `--include-secrets`, `--dry-run` |
+| `llmmesh doctor` | Verify `0600` credentials, server reachability/auth, node contexts, and independent OMP/Pi/OpenCode health | `--server`, `--token`, `--config-dir`, `--omp-dir`, `--pi-dir`, `--opencode-config` |
 | `llmmesh serve` | Run REST API, embedded UI, background prober, and optional Follower mirror | `--listen`, `--data-dir`, `--probe-interval`, `--probe-timeout`, `--api-token`, `--require-auth-read`, `--allow-secret-export`, `--enable-mode-control`, `--read-only`, `--follow`, `--follow-interval`, `--follow-token`, `--hostname` / `--host` |
 | `llmmesh sync` | Generate/merge host-aware OMP YAML or JSON SDK manifest (multi-server failover) | `--target (omp\|json)`, `--output`, `--server url1,url2`, `--token`, `--hostname` / `--host`, `--transport (auto\|lan\|tailscale)`, `--dry-run` |
 | `llmmesh import-seed` | Atomically import nodes & roles from YAML/JSON seed | `--file`, `--data-dir`, `--replace`, `--server`, `--token` |

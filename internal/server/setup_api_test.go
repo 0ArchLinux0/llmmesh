@@ -41,6 +41,8 @@ func newTestSetupServer(t *testing.T, enable bool) (*Server, *store.Store, strin
 		Initialized:         &initFalse,
 		ConfigDir:           cfgDir,
 		OMPDir:              ompDir,
+		PiDir:               filepath.Join(tmp, "pi"),
+		OpenCodeConfigPath:  filepath.Join(tmp, "opencode", "opencode.json"),
 		AutostartDir:        autostartDir,
 		DesktopExecutable:   "/opt/llmmesh/llmmesh-desktop",
 		LocalListenAddr:     "127.0.0.1:19485",
@@ -343,6 +345,25 @@ func TestSetupEndpointsEndToEnd(t *testing.T) {
 	keys, _ := merged["node_api_keys"].(map[string]any)
 	if keys["NODE_KEEP_KEY"] != "super-secret-keep" || merged["custom_flag"] != true {
 		t.Fatalf("connect/omp lost custom keys: %s", string(rawCfg))
+	}
+
+	// 5b. connect/pi writes strictly to piDir + pi-extension.json and clients status updates independently
+	resp = doJSON(http.MethodPost, "/api/v1/setup/connect/pi", map[string]any{"transport": "tailscale"})
+	var piBody setup.ConnectPiResult
+	_ = json.NewDecoder(resp.Body).Decode(&piBody)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || piBody.InstalledPath == "" {
+		t.Fatalf("unexpected connect/pi result: %d %+v", resp.StatusCode, piBody)
+	}
+	if _, err := os.Stat(setup.PiExtensionConfigPath(cfgDir)); err != nil {
+		t.Fatalf("missing pi-extension.json: %v", err)
+	}
+	resp = doJSON(http.MethodGet, "/api/v1/setup/clients", nil)
+	var clients setup.ClientsStatus
+	_ = json.NewDecoder(resp.Body).Decode(&clients)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !clients.OMP.Connected || !clients.Pi.Connected || clients.OpenCode.Connected {
+		t.Fatalf("unexpected clients status: %d %+v", resp.StatusCode, clients)
 	}
 
 	// 6. autostart toggle creates and removes file strictly inside autostartDir

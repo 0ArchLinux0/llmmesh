@@ -19,6 +19,7 @@ const (
 	CredentialsFilename = "credentials.env"
 	FollowerEnvFilename = "follower.env"
 	OMPExtConfigName    = "omp-extension.json"
+	PiExtConfigName     = "pi-extension.json"
 )
 
 // ResolveConfigDir determines the configuration directory following:
@@ -56,6 +57,11 @@ func FollowerEnvPath(configDir string) string {
 // OMPExtensionConfigPath returns <configDir>/omp-extension.json.
 func OMPExtensionConfigPath(configDir string) string {
 	return filepath.Join(configDir, OMPExtConfigName)
+}
+
+// PiExtensionConfigPath returns <configDir>/pi-extension.json.
+func PiExtensionConfigPath(configDir string) string {
+	return filepath.Join(configDir, PiExtConfigName)
 }
 
 // GenerateAPIToken generates a cryptographically random 48-char lowercase hex token (24 bytes).

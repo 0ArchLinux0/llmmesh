@@ -74,13 +74,14 @@ type JoinOptions struct {
 
 // ConnectOptions configures `llmmesh connect <target>`.
 type ConnectOptions struct {
-	Target         string // omp | opencode | env | python | curl
+	Target         string // omp | pi | opencode | env | python | curl
 	Server         string
 	Token          string
 	ConfigDir      string
 	Transport      string
 	Shell          string // bash | zsh | fish
 	OMPDir         string
+	PiDir          string
 	OpenCodeConfig string
 	IncludeSecrets bool
 	DryRun         bool
@@ -92,6 +93,7 @@ type DoctorOptions struct {
 	Token          string
 	ConfigDir      string
 	OMPDir         string
+	PiDir          string
 	OpenCodeConfig string
 }
 
@@ -749,40 +751,6 @@ func resolveClientServersAndToken(serverFlag, tokenFlag, configDir string) ([]st
 	return servers, token, credPath, nil
 }
 
-func resolveAgentDirs(ompDirOverride string) []string {
-	if d := strings.TrimSpace(ompDirOverride); d != "" {
-		return []string{filepath.Clean(d)}
-	}
-	seen := make(map[string]struct{})
-	var candidates []string
-	addIfExists := func(p string) {
-		p = strings.TrimSpace(p)
-		if p == "" {
-			return
-		}
-		clean := filepath.Clean(p)
-		if _, dup := seen[clean]; dup {
-			return
-		}
-		if info, err := os.Stat(clean); err == nil && info.IsDir() {
-			seen[clean] = struct{}{}
-			candidates = append(candidates, clean)
-		}
-	}
-
-	if piDir := os.Getenv("PI_CODING_AGENT_DIR"); piDir != "" {
-		addIfExists(piDir)
-	}
-	if home, err := os.UserHomeDir(); err == nil {
-		addIfExists(filepath.Join(home, ".omp", "agent"))
-		addIfExists(filepath.Join(home, ".pi", "agent"))
-		if len(candidates) == 0 {
-			candidates = append(candidates, filepath.Join(home, ".omp", "agent"))
-		}
-	}
-	return candidates
-}
-
 var staticLLMMeshProviderRe = regexp.MustCompile(`^\s{2}(llmmesh-[A-Za-z0-9._-]+)\s*:`)
 
 // DetectStaticModelsYMLProviders inspects <dir>/models.yml for static llmmesh-* provider entries.
@@ -870,8 +838,11 @@ func ConnectOMP(opts ConnectOptions) (ConnectOMPResult, error) {
 		return res, fmt.Errorf("invalid --transport %q (must be auto, lan, or tailscale)", opts.Transport)
 	}
 
-	dirs := resolveAgentDirs(opts.OMPDir)
-	if len(dirs) == 0 {
+	ompDir, err := ResolveOMPDir(opts.OMPDir)
+	if err != nil {
+		return res, err
+	}
+	if ompDir == "" {
 		return res, errors.New("could not determine OMP agent directory; pass --omp-dir <path>")
 	}
 	extCfgPath := OMPExtensionConfigPath(configDir)
@@ -884,43 +855,21 @@ func ConnectOMP(opts ConnectOptions) (ConnectOMPResult, error) {
 	}
 	// Auto-fill missing *_API_KEY entries from local credentials.env into node_api_keys
 	// while strictly preserving any existing node_api_keys entries.
-	if credEnv, cErr := ReadEnvFile(CredentialsPath(configDir)); cErr == nil && len(credEnv) > 0 {
-		nak, ok := merged["node_api_keys"].(map[string]any)
-		if !ok || nak == nil {
-			nak = make(map[string]any)
-		}
-		added := false
-		for k, v := range credEnv {
-			kk := strings.TrimSpace(k)
-			vv := strings.TrimSpace(v)
-			if vv == "" || kk == "LLMMESH_API_TOKEN" || !strings.HasSuffix(strings.ToUpper(kk), "_API_KEY") {
-				continue
-			}
-			if existing, exists := nak[kk]; !exists || strings.TrimSpace(fmt.Sprint(existing)) == "" {
-				nak[kk] = vv
-				added = true
-			}
-		}
-		if added {
-			merged["node_api_keys"] = nak
-		}
-	}
+	fillNodeAPIKeys(merged, configDir, false)
 
-	for _, dir := range dirs {
-		if conflicts := DetectStaticModelsYMLProviders(dir); len(conflicts) > 0 {
-			res.Warnings = append(res.Warnings, fmt.Sprintf(
-				"%s contains static provider(s) [%s]; remove duplicates to avoid runtime collisions",
-				filepath.Join(dir, "models.yml"), strings.Join(conflicts, ", "),
-			))
-		}
-		extPath := filepath.Join(dir, "extensions", "llmmesh", "index.ts")
-		if !opts.DryRun {
-			if err := exporter.AtomicWriteFile(extPath, ompextension.IndexTS, 0o644); err != nil {
-				return res, fmt.Errorf("write OMP extension %s: %w", extPath, err)
-			}
-		}
-		res.InstalledPaths = append(res.InstalledPaths, extPath)
+	if conflicts := DetectStaticModelsYMLProviders(ompDir); len(conflicts) > 0 {
+		res.Warnings = append(res.Warnings, fmt.Sprintf(
+			"%s contains static provider(s) [%s]; remove duplicates to avoid runtime collisions",
+			filepath.Join(ompDir, "models.yml"), strings.Join(conflicts, ", "),
+		))
 	}
+	extPath := filepath.Join(ompDir, "extensions", "llmmesh", "index.ts")
+	if !opts.DryRun {
+		if err := exporter.AtomicWriteFile(extPath, ompextension.IndexTS, 0o644); err != nil {
+			return res, fmt.Errorf("write OMP extension %s: %w", extPath, err)
+		}
+	}
+	res.InstalledPaths = append(res.InstalledPaths, extPath)
 
 	if !opts.DryRun {
 		raw, err := json.MarshalIndent(merged, "", "  ")
@@ -939,7 +888,7 @@ func ConnectOMP(opts ConnectOptions) (ConnectOMPResult, error) {
 func RunConnect(opts ConnectOptions, stdout, stderr io.Writer) error {
 	target := strings.ToLower(strings.TrimSpace(opts.Target))
 	if target == "" {
-		return errors.New("connect target is required (omp, opencode, env, python, or curl)")
+		return errors.New("connect target is required (omp, pi, opencode, env, python, or curl)")
 	}
 	configDir, err := resolveAbsConfigDir(opts.ConfigDir)
 	if err != nil {
@@ -997,6 +946,30 @@ func RunConnect(opts ConnectOptions, stdout, stderr io.Writer) error {
 			fmt.Fprintf(stdout, "wrote OMP extension -> %s\n", p)
 		}
 		fmt.Fprintf(stdout, "wrote OMP config -> %s (0600)\n", res.ConfigPath)
+		return nil
+
+	case "pi":
+		res, err := ConnectPi(opts)
+		if err != nil {
+			return err
+		}
+		for _, w := range res.Warnings {
+			fmt.Fprintf(stderr, "warning: %s\n", w)
+		}
+		if opts.DryRun {
+			merged, err := buildMergedOMPConfig(res.ConfigPath, servers, transport, MaskToken(token))
+			if err != nil {
+				return err
+			}
+			fillNodeAPIKeys(merged, configDir, true)
+			raw, _ := json.MarshalIndent(redactExtensionConfigForPreview(merged, MaskToken(token)), "", "  ")
+			fmt.Fprintln(stdout, "[dry-run] would write Pi extension files:")
+			fmt.Fprintf(stdout, "  - %s (%d bytes)\n", res.InstalledPath, len(ompextension.PiIndexTS()))
+			fmt.Fprintf(stdout, "  - %s (0600):\n%s\n", res.ConfigPath, string(raw))
+			return nil
+		}
+		fmt.Fprintf(stdout, "wrote Pi extension -> %s\n", res.InstalledPath)
+		fmt.Fprintf(stdout, "wrote Pi config -> %s (0600)\n", res.ConfigPath)
 		return nil
 
 	case "opencode":
@@ -1091,7 +1064,7 @@ print(f"direct zero-proxy endpoint: {role['base_url']} model={role['model']}")
 		return nil
 
 	default:
-		return fmt.Errorf("unsupported connect target %q (must be omp, opencode, env, python, or curl)", opts.Target)
+		return fmt.Errorf("unsupported connect target %q (must be omp, pi, opencode, env, python, or curl)", opts.Target)
 	}
 }
 
@@ -1254,17 +1227,19 @@ func RunDoctorReport(ctx context.Context, opts DoctorOptions) (DoctorReport, err
 		}
 	}
 
-	// 4. OMP extension presence & static models.yml collision check
-	agentDirs := resolveAgentDirs(opts.OMPDir)
-	for _, dir := range agentDirs {
-		extPath := filepath.Join(dir, "extensions", "llmmesh", "index.ts")
-		if _, err := os.Stat(extPath); err != nil {
+	// 4. Independent OMP check (~/.omp/agent + omp-extension.json)
+	if ompDir, ompErr := ResolveOMPDir(opts.OMPDir); ompErr == nil {
+		extPath := filepath.Join(ompDir, "extensions", "llmmesh", "index.ts")
+		extExists := fileExists(extPath)
+		if extExists {
+			record(docPass, "omp-extension", extPath)
+		} else if strings.TrimSpace(opts.OMPDir) != "" || hasExec("omp") || dirExists(ompDir) {
 			record(docWarn, "omp-extension", fmt.Sprintf("missing %s (run: llmmesh connect omp)", extPath))
 		} else {
-			record(docPass, "omp-extension", extPath)
+			record(docPass, "omp-extension", "not installed (optional)")
 		}
-		if conflicts := DetectStaticModelsYMLProviders(dir); len(conflicts) > 0 {
-			record(docWarn, "models.yml", fmt.Sprintf("%s defines static provider(s) [%s]", filepath.Join(dir, "models.yml"), strings.Join(conflicts, ", ")))
+		if conflicts := DetectStaticModelsYMLProviders(ompDir); len(conflicts) > 0 {
+			record(docWarn, "omp-models.yml", fmt.Sprintf("%s defines static provider(s) [%s]", filepath.Join(ompDir, "models.yml"), strings.Join(conflicts, ", ")))
 		}
 	}
 
@@ -1276,51 +1251,65 @@ func RunDoctorReport(ctx context.Context, opts DoctorOptions) (DoctorReport, err
 		} else {
 			record(docPass, "omp-extension.json", fmt.Sprintf("%s (mode %04o)", extCfgPath, perm))
 		}
-	} else {
+	} else if strings.TrimSpace(opts.OMPDir) != "" || hasExec("omp") {
 		record(docWarn, "omp-extension.json", fmt.Sprintf("missing %s (run: llmmesh connect omp)", extCfgPath))
+	} else {
+		record(docPass, "omp-extension.json", "not configured (optional)")
 	}
 
-	// 5. Informational OpenCode check (only when opencode.json contains llmmesh-* providers)
+	// 5. Independent Pi check (~/.pi/agent + pi-extension.json)
+	piCfgPath := PiExtensionConfigPath(configDir)
+	piCfgInfo, piCfgErr := os.Stat(piCfgPath)
+	if piDir, piErr := ResolvePiDir(opts.PiDir); piErr == nil {
+		piExtPath := filepath.Join(piDir, "extensions", "llmmesh", "index.ts")
+		piExtExists := fileExists(piExtPath)
+		if piExtExists && piCfgErr == nil {
+			perm := piCfgInfo.Mode().Perm()
+			if perm&0o077 != 0 {
+				record(docFail, "pi", fmt.Sprintf("%s has insecure mode %04o (expected 0600)", piCfgPath, perm))
+			} else {
+				record(docPass, "pi", fmt.Sprintf("%s + %s (mode %04o)", piExtPath, piCfgPath, perm))
+			}
+		} else if piExtExists && piCfgErr != nil {
+			record(docWarn, "pi", fmt.Sprintf("extension present at %s but missing %s (run: llmmesh connect pi)", piExtPath, piCfgPath))
+		} else if piCfgErr == nil {
+			perm := piCfgInfo.Mode().Perm()
+			if perm&0o077 != 0 {
+				record(docFail, "pi", fmt.Sprintf("%s has insecure mode %04o (expected 0600)", piCfgPath, perm))
+			} else {
+				record(docWarn, "pi", fmt.Sprintf("config present at %s but missing %s (run: llmmesh connect pi)", piCfgPath, piExtPath))
+			}
+		} else if strings.TrimSpace(opts.PiDir) != "" {
+			record(docWarn, "pi", fmt.Sprintf("missing %s (run: llmmesh connect pi)", piExtPath))
+		} else {
+			record(docPass, "pi", "not configured (optional; run: llmmesh connect pi)")
+		}
+		if conflicts := DetectStaticModelsYMLProviders(piDir); len(conflicts) > 0 {
+			record(docWarn, "pi-models.yml", fmt.Sprintf("%s defines static provider(s) [%s]", filepath.Join(piDir, "models.yml"), strings.Join(conflicts, ", ")))
+		}
+	}
+
+	// 6. Independent OpenCode check (optional; checks 0600 if literal keys are embedded)
 	if ocPath, ocErr := ResolveOpenCodeConfigPath(opts.OpenCodeConfig); ocErr == nil {
 		if info, err := os.Stat(ocPath); err == nil {
-			if raw, rErr := os.ReadFile(ocPath); rErr == nil {
-				var ocDoc map[string]any
-				if jErr := json.Unmarshal(raw, &ocDoc); jErr == nil {
-					provs, _ := ocDoc["providers"].(map[string]any)
-					if provs == nil {
-						provs, _ = ocDoc["provider"].(map[string]any)
-					}
-					var llmProvs []string
-					hasLiteralKey := false
-					for pk, pv := range provs {
-						if !strings.HasPrefix(pk, "llmmesh-") {
-							continue
-						}
-						llmProvs = append(llmProvs, pk)
-						if pm, ok := pv.(map[string]any); ok {
-							for _, cfgKey := range []string{"settings", "options"} {
-								if sObj, ok := pm[cfgKey].(map[string]any); ok {
-									if ak, ok := sObj["apiKey"].(string); ok {
-										ak = strings.TrimSpace(ak)
-										if ak != "" && ak != "not-needed" && !strings.HasPrefix(ak, "{env:") {
-											hasLiteralKey = true
-										}
-									}
-								}
-							}
-						}
-					}
-					if len(llmProvs) > 0 {
-						sort.Strings(llmProvs)
-						perm := info.Mode().Perm()
-						if hasLiteralKey && perm&0o077 != 0 {
-							record(docFail, "opencode", fmt.Sprintf("%s embeds worker key(s) with insecure mode %04o (expected 0600)", ocPath, perm))
-						} else {
-							record(docPass, "opencode", fmt.Sprintf("%s (%d provider(s), mode %04o)", ocPath, len(llmProvs), perm))
-						}
-					}
+			llmProvs, _, hasLiteralKey, ok := inspectOpenCodeModels(ocPath)
+			if ok && len(llmProvs) > 0 {
+				sort.Strings(llmProvs)
+				perm := info.Mode().Perm()
+				if hasLiteralKey && perm&0o077 != 0 {
+					record(docFail, "opencode", fmt.Sprintf("%s embeds worker key(s) with insecure mode %04o (expected 0600)", ocPath, perm))
+				} else {
+					record(docPass, "opencode", fmt.Sprintf("%s (%d provider(s), mode %04o)", ocPath, len(llmProvs), perm))
 				}
+			} else if strings.TrimSpace(opts.OpenCodeConfig) != "" {
+				record(docWarn, "opencode", fmt.Sprintf("%s has no llmmesh-* providers (run: llmmesh connect opencode)", ocPath))
+			} else {
+				record(docPass, "opencode", "not configured (optional)")
 			}
+		} else if strings.TrimSpace(opts.OpenCodeConfig) != "" {
+			record(docWarn, "opencode", fmt.Sprintf("missing %s (run: llmmesh connect opencode)", ocPath))
+		} else {
+			record(docPass, "opencode", "not configured (optional)")
 		}
 	}
 

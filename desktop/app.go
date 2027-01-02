@@ -22,16 +22,17 @@ import (
 
 // AppOptions configures the in-process llmmesh desktop application.
 type AppOptions struct {
-	Version       string
-	LocalListen   string
-	DataDir       string
+	Version            string
+	LocalListen        string
+	DataDir            string
 	ConfigDir          string
 	OMPDir             string
+	PiDir              string
 	OpenCodeConfigPath string
 	AutostartDir       string
-	ProbeInterval time.Duration
-	Hostname      string
-	Logger        *slog.Logger
+	ProbeInterval      time.Duration
+	Hostname           string
+	Logger             *slog.Logger
 }
 
 // DesktopApp runs the llmmesh HTTP control plane in-process with dual-listener support:
@@ -142,8 +143,10 @@ func NewDesktopApp(opts AppOptions) (*DesktopApp, error) {
 		Initialized:         &initialized,
 		ConfigDir:           cfgDir,
 		OMPDir:              opts.OMPDir,
+		PiDir:               opts.PiDir,
 		OpenCodeConfigPath:  opts.OpenCodeConfigPath,
 		AutostartDir:        opts.AutostartDir,
+		Transport:           transport,
 		DesktopExecutable:   exe,
 		LocalListenAddr:     opts.LocalListen,
 		PrimaryURL:          primaryURL,

@@ -19,8 +19,9 @@ var (
 func main() {
 	localListen := flag.String("local-listen", "127.0.0.1:8480", "Loopback UI listen address (hosts local setup APIs)")
 	dataDir := flag.String("data-dir", "", "Data directory for state.json")
-	configDir := flag.String("config-dir", "", "Config directory for credentials.env and omp-extension.json")
+	configDir := flag.String("config-dir", "", "Config directory for credentials.env, omp-extension.json, and pi-extension.json")
 	ompDir := flag.String("omp-dir", "", "Override OMP agent directory")
+	piDir := flag.String("pi-dir", "", "Override Pi agent directory")
 	openCodeConfig := flag.String("opencode-config", "", "Override OpenCode config path (default: ~/.config/opencode/opencode.json)")
 	autostartDir := flag.String("autostart-dir", "", "Override OS autostart directory")
 	noTray := flag.Bool("no-tray", false, "Run without system tray icon (headless mode)")
@@ -45,6 +46,7 @@ func main() {
 		DataDir:            *dataDir,
 		ConfigDir:          *configDir,
 		OMPDir:             *ompDir,
+		PiDir:              *piDir,
 		OpenCodeConfigPath: *openCodeConfig,
 		AutostartDir:       *autostartDir,
 		ProbeInterval:      *probeInterval,

@@ -52,8 +52,10 @@ type Config struct {
 	Initialized            *bool
 	ConfigDir              string
 	OMPDir                 string
+	PiDir                  string
 	OpenCodeConfigPath     string
 	AutostartDir           string
+	Transport              model.TransportMode
 	DesktopExecutable      string
 	DesktopArgs            []string
 	LocalListenAddr        string
@@ -602,8 +604,11 @@ func (s *Server) buildRouter() http.Handler {
 	mux.HandleFunc("GET /api/v1/setup/invite", s.requireLocalSetupAPI(false, s.handleSetupInvite))
 	mux.HandleFunc("POST /api/v1/setup/pair-request", s.requireLocalSetupAPI(false, s.handleSetupPairRequest))
 	mux.HandleFunc("POST /api/v1/setup/pair-complete", s.requireLocalSetupAPI(false, s.handleSetupPairComplete))
+	mux.HandleFunc("GET /api/v1/setup/clients", s.requireLocalSetupAPI(false, s.handleSetupClients))
 	mux.HandleFunc("POST /api/v1/setup/connect/omp", s.requireLocalSetupAPI(false, s.handleSetupConnectOMP))
+	mux.HandleFunc("POST /api/v1/setup/connect/pi", s.requireLocalSetupAPI(false, s.handleSetupConnectPi))
 	mux.HandleFunc("POST /api/v1/setup/connect/opencode", s.requireLocalSetupAPI(false, s.handleSetupConnectOpenCode))
+	mux.HandleFunc("POST /api/v1/setup/chat/completions", s.requireLocalSetupAPI(false, s.handleSetupChatCompletions))
 	mux.HandleFunc("GET /api/v1/setup/doctor", s.requireLocalSetupAPI(false, s.handleSetupDoctor))
 	mux.HandleFunc("GET /api/v1/setup/autostart", s.requireLocalSetupAPI(false, s.handleSetupGetAutostart))
 	mux.HandleFunc("POST /api/v1/setup/autostart", s.requireLocalSetupAPI(false, s.handleSetupSetAutostart))

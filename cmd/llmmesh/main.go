@@ -101,8 +101,8 @@ Commands:
   invite       Print a compact invite token and copy-ready join commands
   join         Join an existing Primary as a read-only Follower or register a local Worker node
   pair         Pair with a Primary Hub using a 6-digit one-time PIN (GUI Approve/Deny)
-  connect      Install OMP/OpenCode integrations or print env/python/curl client snippets
-  doctor       Check credentials, reachability, auth, nodes, and OMP extension health
+  connect      Install OMP/Pi/OpenCode integrations or print env/python/curl client snippets
+  doctor       Check credentials, reachability, auth, nodes, and OMP/Pi/OpenCode health
   serve        Start the HTTP REST API, offline web dashboard, and background prober
   sync         Generate or merge host-aware client configs (Oh My Pi models.yml or JSON SDK)
   import-seed  Import nodes and roles from a YAML/JSON seed file into state.json (or remote server)
@@ -274,8 +274,9 @@ func runConnect(args []string) error {
 	transport := fs.String("transport", "auto", "Transport preference: tailscale, lan, or auto")
 	shell := fs.String("shell", "bash", "Shell syntax for env target: bash, zsh, or fish")
 	ompDir := fs.String("omp-dir", "", "Override OMP agent directory (writes only to this directory)")
+	piDir := fs.String("pi-dir", "", "Override Pi agent directory (writes only to this directory)")
 	openCodeConfig := fs.String("opencode-config", "", "Override OpenCode config path (default: ~/.config/opencode/opencode.json)")
-	includeSecrets := fs.Bool("include-secrets", false, "Embed resolved worker Bearer API keys in opencode.json (sets mode 0600)")
+	includeSecrets := fs.Bool("include-secrets", false, "Embed resolved worker Bearer API keys in opencode.json / pi-extension.json (sets mode 0600)")
 	dryRun := fs.Bool("dry-run", false, "Print planned paths and token-masked JSON without modifying disk")
 	if err := fs.Parse(reorderFlagArgs(fs, args)); err != nil {
 		return err
@@ -292,6 +293,7 @@ func runConnect(args []string) error {
 		Transport:      *transport,
 		Shell:          *shell,
 		OMPDir:         *ompDir,
+		PiDir:          *piDir,
 		OpenCodeConfig: *openCodeConfig,
 		IncludeSecrets: *includeSecrets,
 		DryRun:         *dryRun,
@@ -304,6 +306,7 @@ func runDoctor(args []string) error {
 	token := fs.String("token", "", "Bearer API token (defaults to credentials.env)")
 	configDir := fs.String("config-dir", "", "Config directory containing credentials.env")
 	ompDir := fs.String("omp-dir", "", "Override OMP agent directory to inspect")
+	piDir := fs.String("pi-dir", "", "Override Pi agent directory to inspect")
 	openCodeConfig := fs.String("opencode-config", "", "Override OpenCode config path to inspect")
 	if err := fs.Parse(reorderFlagArgs(fs, args)); err != nil {
 		return err
@@ -313,6 +316,7 @@ func runDoctor(args []string) error {
 		Token:          *token,
 		ConfigDir:      *configDir,
 		OMPDir:         *ompDir,
+		PiDir:          *piDir,
 		OpenCodeConfig: *openCodeConfig,
 	}, os.Stdout)
 }
@@ -366,8 +370,9 @@ func runServe(args []string) error {
 	requireAuthRead := fs.Bool("require-auth-read", envBool("LLMMESH_AUTH_READ"), "Also require Bearer token for GET /api/v1/* endpoints")
 	allowSecretExport := fs.Bool("allow-secret-export", envBool("LLMMESH_ALLOW_SECRET_EXPORT"), "Allow GET /api/v1/export/json?include_secrets=1 with valid Bearer auth (env: LLMMESH_ALLOW_SECRET_EXPORT)")
 	enableLocalSetupAPI := fs.Bool("enable-local-setup-api", envBool("LLMMESH_ENABLE_LOCAL_SETUP_API"), "Enable loopback-only GUI setup APIs (/api/v1/setup/*) and single-use bootstrap auth")
-	configDir := fs.String("config-dir", "", "Config directory for credentials.env and omp-extension.json")
+	configDir := fs.String("config-dir", "", "Config directory for credentials.env, omp-extension.json, and pi-extension.json")
 	ompDir := fs.String("omp-dir", "", "Override OMP agent directory for local setup APIs")
+	piDir := fs.String("pi-dir", "", "Override Pi agent directory for local setup APIs")
 	autostartDir := fs.String("autostart-dir", "", "Override OS autostart directory for local setup APIs")
 	enableMode := fs.Bool("enable-mode-control", envBool("LLMMESH_ENABLE_MODE_CONTROL"), "Enable opt-in allowlisted SSH systemctl mode switching")
 	readOnly := fs.Bool("read-only", envBool("LLMMESH_READ_ONLY"), "Disable state mutations (returns HTTP 405 on writes)")
@@ -406,7 +411,9 @@ func runServe(args []string) error {
 		EnableLocalSetupAPI: *enableLocalSetupAPI,
 		ConfigDir:           *configDir,
 		OMPDir:              *ompDir,
+		PiDir:               *piDir,
 		AutostartDir:        *autostartDir,
+		Transport:           parseTransport(*transport),
 		LocalListenAddr:     *listen,
 		ProbeInterval:       *probeInterval,
 		ReadOnly:            effectiveReadOnly,

@@ -124,31 +124,32 @@ func PersistPairedCredentials(configDir, primaryURL, serversCSV, apiToken string
 	ApplyEnvDefaults(workerKeys)
 
 	if len(workerKeys) > 0 {
-		extCfgPath := OMPExtensionConfigPath(absCfg)
-		if raw, err := os.ReadFile(extCfgPath); err == nil {
-			merged := make(map[string]any)
-			if jErr := json.Unmarshal(raw, &merged); jErr == nil && merged != nil {
-				nak, ok := merged["node_api_keys"].(map[string]any)
-				if !ok || nak == nil {
-					nak = make(map[string]any)
-				}
-				changed := false
-				for k, v := range workerKeys {
-					kk := strings.TrimSpace(k)
-					vv := strings.TrimSpace(v)
-					if kk == "" || vv == "" {
-						continue
+		for _, extCfgPath := range []string{OMPExtensionConfigPath(absCfg), PiExtensionConfigPath(absCfg)} {
+			if raw, err := os.ReadFile(extCfgPath); err == nil {
+				merged := make(map[string]any)
+				if jErr := json.Unmarshal(raw, &merged); jErr == nil && merged != nil {
+					nak, ok := merged["node_api_keys"].(map[string]any)
+					if !ok || nak == nil {
+						nak = make(map[string]any)
 					}
-					if _, exists := nak[kk]; !exists {
-						nak[kk] = vv
-						changed = true
+					changed := false
+					for k, v := range workerKeys {
+						kk := strings.TrimSpace(k)
+						vv := strings.TrimSpace(v)
+						if kk == "" || vv == "" {
+							continue
+						}
+						if _, exists := nak[kk]; !exists {
+							nak[kk] = vv
+							changed = true
+						}
 					}
-				}
-				if changed {
-					merged["node_api_keys"] = nak
-					out, mErr := json.MarshalIndent(merged, "", "  ")
-					if mErr == nil {
-						_ = exporter.AtomicWriteFile(extCfgPath, append(out, '\n'), 0o600)
+					if changed {
+						merged["node_api_keys"] = nak
+						out, mErr := json.MarshalIndent(merged, "", "  ")
+						if mErr == nil {
+							_ = exporter.AtomicWriteFile(extCfgPath, append(out, '\n'), 0o600)
+						}
 					}
 				}
 			}
