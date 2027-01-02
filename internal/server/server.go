@@ -49,6 +49,7 @@ type Config struct {
 	RequireAuthRead        bool
 	AllowSecretExport      bool
 	EnableLocalSetupAPI    bool
+	TrustTailscaleUI       bool
 	Initialized            *bool
 	ConfigDir              string
 	OMPDir                 string
@@ -596,6 +597,7 @@ func (s *Server) buildRouter() http.Handler {
 
 	// Local desktop bootstrap & GUI setup APIs (strict 4-layer guard inside handlers)
 	mux.HandleFunc("POST /api/v1/auth/bootstrap", s.handleAuthBootstrap)
+	mux.HandleFunc("POST /api/v1/auth/session", s.handleAuthSession)
 	mux.HandleFunc("GET /api/v1/setup/state", s.requireLocalSetupAPI(true, s.handleSetupState))
 	mux.HandleFunc("POST /api/v1/setup/check-port", s.requireLocalSetupAPI(false, s.handleSetupCheckPort))
 	mux.HandleFunc("POST /api/v1/setup/scan", s.requireLocalSetupAPI(false, s.handleSetupScan))
@@ -678,7 +680,7 @@ func (s *Server) securityHeadersMiddleware(next http.Handler) http.Handler {
 func (s *Server) authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Local setup and bootstrap endpoints enforce their own stricter loopback + CSRF + nonce/Bearer guards.
-		if r.URL.Path == "/api/v1/auth/bootstrap" || strings.HasPrefix(r.URL.Path, "/api/v1/setup/") {
+		if r.URL.Path == "/api/v1/auth/bootstrap" || r.URL.Path == "/api/v1/auth/session" || strings.HasPrefix(r.URL.Path, "/api/v1/setup/") {
 			next.ServeHTTP(w, r)
 			return
 		}

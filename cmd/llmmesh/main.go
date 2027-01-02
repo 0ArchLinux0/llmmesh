@@ -370,6 +370,7 @@ func runServe(args []string) error {
 	requireAuthRead := fs.Bool("require-auth-read", envBool("LLMMESH_AUTH_READ"), "Also require Bearer token for GET /api/v1/* endpoints")
 	allowSecretExport := fs.Bool("allow-secret-export", envBool("LLMMESH_ALLOW_SECRET_EXPORT"), "Allow GET /api/v1/export/json?include_secrets=1 with valid Bearer auth (env: LLMMESH_ALLOW_SECRET_EXPORT)")
 	enableLocalSetupAPI := fs.Bool("enable-local-setup-api", envBool("LLMMESH_ENABLE_LOCAL_SETUP_API"), "Enable loopback-only GUI setup APIs (/api/v1/setup/*) and single-use bootstrap auth")
+	trustTailscaleUI := fs.Bool("trust-tailscale-ui", envBool("LLMMESH_TRUST_TAILSCALE_UI"), "Allow same-origin Web UI auto-session auth from Tailscale CGNAT peers (env: LLMMESH_TRUST_TAILSCALE_UI)")
 	configDir := fs.String("config-dir", "", "Config directory for credentials.env, omp-extension.json, and pi-extension.json")
 	ompDir := fs.String("omp-dir", "", "Override OMP agent directory for local setup APIs")
 	piDir := fs.String("pi-dir", "", "Override Pi agent directory for local setup APIs")
@@ -409,6 +410,7 @@ func runServe(args []string) error {
 		RequireAuthRead:     *requireAuthRead,
 		AllowSecretExport:   *allowSecretExport,
 		EnableLocalSetupAPI: *enableLocalSetupAPI,
+		TrustTailscaleUI:    *trustTailscaleUI,
 		ConfigDir:           *configDir,
 		OMPDir:              *ompDir,
 		PiDir:               *piDir,

@@ -164,6 +164,111 @@ func (s *Server) handleAuthBootstrap(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func isLocalInterfaceIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	if ip.IsLoopback() {
+		return true
+	}
+	addrs, err := net.InterfaceAddrs()
+	if err != nil {
+		return false
+	}
+	for _, a := range addrs {
+		var ifaceIP net.IP
+		switch v := a.(type) {
+		case *net.IPNet:
+			ifaceIP = v.IP
+		case *net.IPAddr:
+			ifaceIP = v.IP
+		}
+		if ifaceIP != nil && ifaceIP.Equal(ip) {
+			return true
+		}
+	}
+	return false
+}
+
+func isSameOriginOrLoopbackEquiv(originURL *url.URL, reqHost string) bool {
+	if originURL == nil || (originURL.Scheme != "http" && originURL.Scheme != "https") {
+		return false
+	}
+	oHost := strings.ToLower(strings.TrimSpace(originURL.Host))
+	rHost := strings.ToLower(strings.TrimSpace(reqHost))
+	if oHost == "" || rHost == "" {
+		return false
+	}
+	if oHost == rHost {
+		return true
+	}
+	oName, oPort, oErr := net.SplitHostPort(oHost)
+	if oErr != nil {
+		oName = strings.Trim(oHost, "[]")
+		oPort = ""
+	} else {
+		oName = strings.Trim(oName, "[]")
+	}
+	rName, rPort, rErr := net.SplitHostPort(rHost)
+	if rErr != nil {
+		rName = strings.Trim(rHost, "[]")
+		rPort = ""
+	} else {
+		rName = strings.Trim(rName, "[]")
+	}
+	isLoop := func(h string) bool {
+		if h == "localhost" {
+			return true
+		}
+		ip := net.ParseIP(h)
+		return ip != nil && ip.IsLoopback()
+	}
+	return oPort == rPort && isLoop(oName) && isLoop(rName)
+}
+
+func (s *Server) handleAuthSession(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	// Require non-simple custom header to force CORS preflight; llmmesh emits no CORS allow headers.
+	if r.Header.Get("X-LLMMesh-UI") != "1" {
+		writeError(w, http.StatusForbidden, "missing required X-LLMMesh-UI header")
+		return
+	}
+	if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs != "" && sfs != "same-origin" {
+		writeError(w, http.StatusForbidden, "cross-site request rejected by anti-CSRF guard")
+		return
+	}
+	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+		u, err := url.Parse(origin)
+		if err != nil || !isSameOriginOrLoopbackEquiv(u, r.Host) {
+			writeError(w, http.StatusForbidden, "origin mismatch rejected by anti-CSRF guard")
+			return
+		}
+	}
+
+	host := strings.TrimSpace(r.RemoteAddr)
+	if h, _, err := net.SplitHostPort(host); err == nil {
+		host = h
+	}
+	remoteIP := net.ParseIP(strings.Trim(host, "[]"))
+
+	scope := ""
+	if s.cfg.EnableLocalSetupAPI && isLocalInterfaceIP(remoteIP) {
+		scope = "local"
+	} else if s.cfg.TrustTailscaleUI && remoteIP != nil && (setup.IsTailscaleIP(remoteIP) || isTailscaleIPv6(remoteIP)) {
+		scope = "tailscale"
+	}
+	if scope == "" {
+		writeError(w, http.StatusForbidden, "auto-session requires local loopback or trusted Tailscale UI access")
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"token":             s.APIToken(),
+		"scope":             scope,
+		"setup_api_enabled": s.cfg.EnableLocalSetupAPI && isLoopbackRemoteAddr(r.RemoteAddr),
+	})
+}
+
 func (s *Server) isRequestAuthenticated(r *http.Request) bool {
 	tok := s.APIToken()
 	if tok == "" {

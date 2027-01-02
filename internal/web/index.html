@@ -1129,9 +1129,32 @@
     else sessionStorage.removeItem('llmmesh_token');
     updateTokenBtn();
   }
+  async function tryAutoSession() {
+    try {
+      const resp = await fetch('/api/v1/auth/session', {
+        method: 'POST',
+        headers: { 'Accept': 'application/json', 'X-LLMMesh-UI': '1' },
+      });
+      if (!resp.ok) return false;
+      const data = await resp.json();
+      if (data && data.token) {
+        setToken(data.token);
+        state.bootstrapStatus = 'ok';
+        state.bootstrapError = '';
+        state.authScope = data.scope || 'auto';
+        updateTokenBtn();
+        return true;
+      }
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   function updateTokenBtn() {
     const has = !!getToken();
-    $('btn-token').textContent = has ? 'Token: Set' : 'Auth Token';
+    const label = has ? (state.authScope ? 'Token: Auto' : 'Token: Set') : 'Auth Token';
+    $('btn-token').textContent = label;
     $('btn-token').style.borderColor = has ? 'var(--green)' : '';
   }
 
@@ -1154,6 +1177,12 @@
     if (!resp.ok) {
       let msg = text || resp.statusText;
       try { const j = JSON.parse(text); if (j.error) msg = j.error; } catch (_) {}
+      if (resp.status === 401 && !opts._retriedAuth) {
+        const recovered = await tryAutoSession();
+        if (recovered) {
+          return api(path, Object.assign({}, opts, { _retriedAuth: true }));
+        }
+      }
       if (resp.status === 401 && !(opts.noAuthModal)) {
         const inLocalSetup = !!(state.setup && state.setup.setup_api_enabled);
         const suppressModal = inLocalSetup && (!state.setup.initialized || $('dlg-wizard').open || path.startsWith('/api/v1/setup/'));
@@ -2074,6 +2103,7 @@
       $('wiz-auth-banner').style.display = 'none';
       $('btn-pair-device').style.display = 'none';
       $('btn-token').style.display = '';
+      updateTokenBtn();
       if (state.activeView !== 'cluster') switchView('cluster');
     }
   }
@@ -3242,6 +3272,9 @@
 
   (async () => {
     await exchangeBootstrapFragment();
+    if (!getToken()) {
+      await tryAutoSession();
+    }
     updateTokenBtn();
     await loadSetupState();
     await refreshAll();

@@ -111,6 +111,7 @@ func NewDesktopApp(opts AppOptions) (*DesktopApp, error) {
 	}
 	enableModeControl := followPrimary == "" && setup.ParseBoolEnv(envOrMap("LLMMESH_ENABLE_MODE_CONTROL", credEnv))
 	allowSecretExport := setup.ParseBoolEnv(envOrMap("LLMMESH_ALLOW_SECRET_EXPORT", credEnv))
+	trustTailscaleUI := setup.ParseBoolEnv(envOrMap("LLMMESH_TRUST_TAILSCALE_UI", credEnv))
 	transport := parseDesktopTransport(envOrMap("LLMMESH_TRANSPORT", credEnv))
 
 	_, stateStatErr := os.Stat(st.StatePath())
@@ -140,6 +141,7 @@ func NewDesktopApp(opts AppOptions) (*DesktopApp, error) {
 		APIToken:            apiToken,
 		AllowSecretExport:   allowSecretExport,
 		EnableLocalSetupAPI: true,
+		TrustTailscaleUI:    trustTailscaleUI,
 		Initialized:         &initialized,
 		ConfigDir:           cfgDir,
 		OMPDir:              opts.OMPDir,
